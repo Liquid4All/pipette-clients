@@ -1,0 +1,1545 @@
+{
+  "benchmark_flags/asr_eval.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/asr_eval.uv_vllm.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/asr_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/asr_max_memory.llamacpp_ios_pipette.gguf_vision.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/asr_throughput.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/asr_throughput.llamacpp_ios_pipette.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decision_latency.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/decision_latency.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/decision_max_memory.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/decision_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/decode_throughput.apple_foundation.apple_foundation_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.core_ai_macos_pipette.core_ai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.docker_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.docker_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.llamacpp_ios_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.mlx_ios_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.onnx_genai_ios_pipette.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.ovms.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.uv_onnx_genai.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.uv_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/decode_throughput.uv_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.apple_foundation.apple_foundation_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.core_ai_macos_pipette.core_ai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.docker_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.docker_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.llamacpp_apk_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.llamacpp_ios_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.mlx_ios_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.onnx_genai_ios_pipette.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.ovms.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.uv_onnx_genai.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.uv_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/end_to_end_latency.uv_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/eval.docker_sglang.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/eval.docker_vllm.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/eval.llamacpp_cli_stock_tools.gguf_text.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/eval.mlx_macos_pipette.mlx.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/eval.uv_sglang.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/eval.uv_vllm.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/max_memory_usage.core_ai_macos_pipette.core_ai.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.docker_sglang.torch.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.docker_vllm.torch.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.llamacpp_apk_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.llamacpp_ios_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.mlx_ios_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.onnx_genai_ios_pipette.onnx_genai.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.ovms.openvino.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.uv_onnx_genai.onnx_genai.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.uv_sglang.torch.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/max_memory_usage.uv_vllm.torch.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/prefill_throughput.core_ai_macos_pipette.core_ai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.docker_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.docker_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.llamacpp_cli_stock_tools.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.llamacpp_ios_pipette.gguf_text.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.mlx_ios_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.onnx_genai_ios_pipette.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.ovms.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.uv_onnx_genai.onnx_genai.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.uv_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/prefill_throughput.uv_vllm.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/vl_max_memory.llamacpp_ios_pipette.gguf_vision.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/vl_max_memory.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1
+  },
+  "benchmark_flags/vl_max_memory.trt_edgellm.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/vl_max_memory.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800
+  },
+  "benchmark_flags/vl_spec_decode.docker_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.docker_sglang.torch_speculative.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.llamacpp_cli_stock_tools.gguf_vision_speculative.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.llamacpp_ios_pipette.gguf_vision.json": {
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.llamacpp_ios_pipette.gguf_vision_speculative.json": {
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.mlx_macos_pipette.mlx_speculative.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.uv_sglang.torch.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_spec_decode.uv_sglang.torch_speculative.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vl_throughput.llamacpp_apk_pipette.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_throughput.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_throughput.llamacpp_ios_pipette.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_throughput.mlx_macos_pipette.mlx.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_throughput.trt_edgellm.gguf_vision.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vl_throughput.uv_openvino.openvino.json": {
+    "attempt_timeout_seconds": 1,
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    },
+    "repetitions": 1
+  },
+  "benchmark_flags/vlm_eval.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "http_timeout_seconds": 1800,
+    "readiness": {
+      "max_wait_secs": 1800,
+      "skip_thermal": true
+    }
+  },
+  "benchmark_flags/vlm_eval.uv_vllm.torch.json": {
+    "http_timeout_seconds": 1800
+  },
+  "model_flags/asr_eval.gguf_vision.json": {
+    "enable_thinking": false
+  },
+  "model_flags/asr_eval.torch.json": {
+    "enable_thinking": false
+  },
+  "model_flags/eval.gguf_text.json": {
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+  },
+  "model_flags/eval.gguf_text.low.json": {
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+  },
+  "model_flags/eval.gguf_vision.json": {
+    "enable_thinking": false
+  },
+  "model_flags/eval.mlx.json": {
+    "enable_thinking": true
+  },
+  "model_flags/eval.torch.high.json": {
+    "enable_thinking": false,
+    "reasoning_effort": "high"
+  },
+  "model_flags/eval.torch.json": {
+    "enable_thinking": false,
+    "reasoning_effort": "low"
+  },
+  "model_flags/eval.torch.medium.json": {
+    "enable_thinking": true,
+    "reasoning_effort": "medium"
+  },
+  "model_flags/vlm_eval.gguf_vision.json": {
+    "enable_thinking": true
+  },
+  "model_flags/vlm_eval.torch.json": {
+    "enable_thinking": true
+  },
+  "runtime_flags/asr_eval.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/asr_eval.uv_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/asr_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/asr_max_memory.llamacpp_ios_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/asr_throughput.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/asr_throughput.llamacpp_ios_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/decision_latency.llamacpp_cli_stock_tools.gguf_text.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 3,
+    "raw": [
+      "-b",
+      "4096",
+      "-ub",
+      "4096"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/decision_latency.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/decision_max_memory.llamacpp_cli_stock_tools.gguf_text.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/decision_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/decode_throughput.docker_sglang.torch.host.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/decode_throughput.docker_vllm.torch.float.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--enforce-eager"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/decode_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/decode_throughput.llamacpp_cli_stock_tools.gguf_text.on.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/decode_throughput.llamacpp_ios_pipette.gguf_text.mmap.json": {
+    "ctx_size": 1024,
+    "load_mode": "mmap",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/decode_throughput.mlx_ios_pipette.mlx.json": {
+    "n_ubatch": 512
+  },
+  "runtime_flags/decode_throughput.ovms.openvino.fast-compile.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1,
+    "prefix_caching": true
+  },
+  "runtime_flags/decode_throughput.uv_openvino.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/decode_throughput.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/decode_throughput.uv_vllm.torch.bfloat16.json": {
+    "dtype": "bfloat16",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/end_to_end_latency.docker_sglang.torch.private.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "private",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/end_to_end_latency.docker_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/end_to_end_latency.llamacpp_apk_pipette.gguf_text.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/end_to_end_latency.llamacpp_cli_stock_tools.gguf_text.off.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "off",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/end_to_end_latency.llamacpp_ios_pipette.gguf_text.mlock.json": {
+    "ctx_size": 1024,
+    "load_mode": "mlock",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/end_to_end_latency.mlx_ios_pipette.mlx.json": {
+    "n_ubatch": 512
+  },
+  "runtime_flags/end_to_end_latency.ovms.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1,
+    "prefix_caching": true
+  },
+  "runtime_flags/end_to_end_latency.uv_openvino.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/end_to_end_latency.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/end_to_end_latency.uv_vllm.torch.float16.json": {
+    "dtype": "float16",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/eval.docker_sglang.torch.shareable.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "shareable",
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/eval.docker_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "max_model_len": 49152,
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "repetition_detection": {
+      "max_pattern_size": 128,
+      "min_count": 10,
+      "min_pattern_size": 2
+    },
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/eval.llamacpp_apk_pipette.gguf_text.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/eval.llamacpp_cli_stock_tools.gguf_text.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/eval.llamacpp_ios_pipette.gguf_text.direct_io.json": {
+    "ctx_size": 1024,
+    "load_mode": "direct_io",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/eval.mlx_ios_pipette.mlx.json": {
+    "n_ubatch": 512
+  },
+  "runtime_flags/eval.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/eval.uv_vllm.torch.half.json": {
+    "dtype": "half",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "repetition_detection": {
+      "max_pattern_size": 128,
+      "min_count": 10,
+      "min_pattern_size": 2
+    },
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/eval.uv_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "repetition_detection": {
+      "max_pattern_size": 128,
+      "min_count": 10,
+      "min_pattern_size": 2
+    },
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/max_memory_usage.docker_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/max_memory_usage.docker_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/max_memory_usage.llamacpp_apk_pipette.gguf_text.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/max_memory_usage.llamacpp_cli_stock_tools.gguf_text.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/max_memory_usage.llamacpp_ios_pipette.gguf_text.mmap_mlock.json": {
+    "ctx_size": 1024,
+    "load_mode": "mmap_mlock",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/max_memory_usage.mlx_ios_pipette.mlx.json": {
+    "n_ubatch": 512
+  },
+  "runtime_flags/max_memory_usage.ovms.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1,
+    "prefix_caching": true
+  },
+  "runtime_flags/max_memory_usage.uv_openvino.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/max_memory_usage.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/max_memory_usage.uv_vllm.torch.auto.json": {
+    "dtype": "auto",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/prefill_throughput.docker_sglang.torch.none.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "none",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/prefill_throughput.docker_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/prefill_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/prefill_throughput.llamacpp_cli_stock_tools.gguf_text.auto.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "auto",
+    "load_mode": "none",
+    "mmap": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/prefill_throughput.llamacpp_ios_pipette.gguf_text.none.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/prefill_throughput.mlx_ios_pipette.mlx.json": {
+    "n_ubatch": 512
+  },
+  "runtime_flags/prefill_throughput.ovms.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1,
+    "prefix_caching": true
+  },
+  "runtime_flags/prefill_throughput.uv_openvino.openvino.best-perf.json": {
+    "device": "x",
+    "generate_hint": "best-perf",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/prefill_throughput.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/prefill_throughput.uv_vllm.torch.float32.json": {
+    "dtype": "float32",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/vl_max_memory.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/vl_max_memory.llamacpp_ios_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/vl_max_memory.trt_edgellm.gguf_vision.bf16.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "precision": "bf16",
+    "raw": [
+      "--trust-remote-code"
+    ]
+  },
+  "runtime_flags/vl_max_memory.trt_edgellm.gguf_vision.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "precision": "bf16",
+    "raw": [
+      "--trust-remote-code"
+    ]
+  },
+  "runtime_flags/vl_max_memory.uv_openvino.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/vl_spec_decode.docker_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/vl_spec_decode.docker_sglang.torch_speculative.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "gpus": "x",
+    "ipc": "host",
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "shm_size": "16g",
+    "speculative_enabled": true,
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/vl_spec_decode.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/vl_spec_decode.llamacpp_cli_stock_tools.gguf_vision_speculative.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "speculative_enabled": true,
+    "threads": 1
+  },
+  "runtime_flags/vl_spec_decode.llamacpp_ios_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/vl_spec_decode.llamacpp_ios_pipette.gguf_vision_speculative.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "speculative_enabled": true,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/vl_spec_decode.mlx_macos_pipette.mlx.json": {},
+  "runtime_flags/vl_spec_decode.mlx_macos_pipette.mlx_speculative.json": {
+    "speculative_enabled": true
+  },
+  "runtime_flags/vl_spec_decode.uv_sglang.torch.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/vl_spec_decode.uv_sglang.torch_speculative.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "speculative_enabled": true,
+    "tensor_parallel_size": 1
+  },
+  "runtime_flags/vl_throughput.llamacpp_apk_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99
+  },
+  "runtime_flags/vl_throughput.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/vl_throughput.llamacpp_ios_pipette.gguf_vision.json": {
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "swa_full": true,
+    "threads": 1
+  },
+  "runtime_flags/vl_throughput.trt_edgellm.gguf_vision.fp16.json": {
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "precision": "fp16",
+    "raw": [
+      "--trust-remote-code"
+    ]
+  },
+  "runtime_flags/vl_throughput.trt_edgellm.gguf_vision.w8a16.json": {
+    "envs": [
+      "TRT_STAGE_TIMERS=0"
+    ],
+    "precision": "w8a16",
+    "raw": [
+      "--robo-state",
+      "0.1,0.2",
+      "--robo-embodiment",
+      "0"
+    ]
+  },
+  "runtime_flags/vl_throughput.uv_openvino.openvino.json": {
+    "device": "x",
+    "generate_hint": "fast-compile",
+    "max_prompt_len": 1,
+    "min_response_len": 1
+  },
+  "runtime_flags/vlm_eval.llamacpp_cli_stock_tools.gguf_vision.json": {
+    "ctx_size": 1024,
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "flash_attention": "on",
+    "load_mode": "none",
+    "mmap": true,
+    "no_cache": true,
+    "number_gpu_layers": 99,
+    "parallel": 64,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "threads": 1
+  },
+  "runtime_flags/vlm_eval.uv_vllm.torch.json": {
+    "dtype": "float",
+    "envs": [
+      "HF_HUB_OFFLINE=1"
+    ],
+    "max_model_len": 49152,
+    "parallel": 64,
+    "prefix_caching": true,
+    "raw": [
+      "--trust-remote-code"
+    ],
+    "tensor_parallel_size": 1
+  }
+}

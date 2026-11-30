@@ -42,14 +42,14 @@ to design.
 
 | # | Gap | Direction | State |
 |---|---|---|---|
-| 1 | Headless verb surface | Android trails | **Partly open.** 20 of 34 leaves; see below |
+| 1 | Headless verb surface | Android trails | **Partly open.** 29 of 34 leaves; see below |
 | 2 | Storage quota, GC, storage-limit setting | Android trails | **Open.** Needs a design call |
 | 3 | Eval resume (checkpointed completions) | Android trails | **Open.** Needs a design call |
 | 8 | `vl_spec_decode` | Android trails | **Open on Android.** Closed on iOS; see below |
 | 9 | Vault sources (`vault_*`) | Both trail | **Open.** iOS fetches a gguf `vault_url` and an MLX or ONNX GenAI `vault_archive`. Android fetches none. See below. |
 | 10 | Catalog-pinned eval sampling | Android trails | **Open on Android.** Closed on iOS; see below |
 | 11 | ONNX Runtime GenAI runtime | Android trails | **Open.** PIP-593 |
-| 12 | Declared `benchmark_type` + `benchmark_params` | Android trails | **Open on Android.** Closed on iOS; see below |
+| 12 | Declared `benchmark_type` + `benchmark_params` | Android trailed | Closed on both; see below |
 | 13 | Runtime output (`runtime_stdout` / `runtime_stderr`) | Both trail | **Open.** Sent by the iOS proxy, not the apps; see below |
 | 14 | `vl_max_memory` | Android trails | **Open on Android.** Closed on iOS; see below |
 | 15 | North-Mini-Code's reasoning markers in eval text | iOS trails | **Open on iOS.** Out of reach of the phones today; see below |
@@ -58,6 +58,12 @@ to design.
 
 Gaps 4, 5, 6, 7a and 7b are closed. Their numbers are not reused, because code
 and other docs cite gaps by number.
+
+Both apps now read and write through a plan-types mirror held to `crates/pipette-contract/fixtures`:
+iOS in `PlanTypes/` with `ContractTests`, Android in `plantypes/` with `plantypes/ContractTest`. On
+Android that closes gap 12. It also means a `vl_max_memory` or `vl_spec_decode` entry is cached and an
+eval's sampling pins reach the engine as the server sent them, but gaps 14, 8 and 10 stay open: the
+engines have no runner for the first two and still sample greedily.
 
 ---
 
@@ -72,7 +78,7 @@ iOS declares **33 leaf verbs** in
 `ios/Pipette/Pipette/Headless/HeadlessTree.swift`
 ([pipette-ios/usage.md](pipette-ios/usage.md#the-verbs) lists them). With the
 bare invocation, iOS has **34** leaves in the tables below. Android declares
-**20** in `headless/HeadlessVerb.kt`:
+**28** in `headless/HeadlessVerb.kt`:
 
 | verb | takes | kind | state |
 |---|---|---|---|
@@ -93,9 +99,17 @@ bare invocation, iOS has **34** leaves in the tables below. Android declares
 | `models-delete` | `model` | MUTATE | Verified on device; the shared-projector rule is unit-tested only |
 | `models-rm` | `name` `repo` | MUTATE | Verified on device; narrows on both selectors, unlike iOS |
 | `auth-whoami` | | READ | Verified on device. No iOS leaf |
-| `auth-me` | | READ | Verified on device. The only verb that reaches the network |
+| `auth-me` | | READ | Verified on device. The only verb whose gathering reaches the network |
 | `auth-export` | | READ | Verified on device. Prints the signing key, as iOS's does |
-| `auth-import` | `bundle` `force` | MUTATE | Verified on device; does not read an iOS or CLI bundle, see below |
+| `auth-import` | `bundle` `force` | MUTATE | Verified on device; reads both flat v1 and legacy nested bundles |
+| `job-run` | `id` `scope` | MUTATE | Verified on device: all four refusals, and a resume on a genuinely interrupted job |
+| `models-pull` | `model` | MUTATE | Verified on device; finishes after the invocation returns, unlike iOS |
+| `auth-register` | `organization` `contact_email` `client_details` `server_url` `preauth_key` `device_name` `device_form_factor` | MUTATE | Unit-tested |
+| `auth-reset` | `force` | MUTATE | Unit-tested |
+| `auth-set-device` | `device_name` `device_form_factor` `client_details` | MUTATE | Unit-tested |
+| `job-submit` | `id` | MUTATE | Unit-tested |
+| `sync` | `id` `server_url` | MUTATE | Unit-tested |
+| `benchmarks-init-local` | | MUTATE | Unit-tested |
 
 "Verified on device" means the verb and its refusals were run against a real
 store on a phone, not that a unit test covers it. `verb=version` prints the
@@ -134,46 +148,45 @@ Every iOS leaf, and where Android stands on it:
 | `auth import` | `auth-import` | Done, one difference |
 | `auth me` | `auth-me` | Done |
 | (none) | `auth-whoami` | Android only |
-| `job run` | `job-run` | Buildable |
-| `auth register` | `auth-register` | Needs network |
-| `auth reset` | `auth-reset` | Needs network |
-| `models pull` | `models-pull` | Needs network |
-| `job submit` | `job-submit` | Needs network |
-| `sync` | `sync` | Needs network |
-| `benchmarks init-local` | `benchmarks-init-local` | Needs network |
-| `benchmarks run` | `benchmarks-run` | Needs network |
+| `job run` | `job-run` | Done |
+| `auth register` | `auth-register` | Done |
+| `auth reset` | `auth-reset` | Done |
+| `models pull` | `models-pull` | Done, one difference |
+| `job submit` | `job-submit` | Done |
+| `sync` | `sync` | Done |
+| `benchmarks init-local` | `benchmarks-init-local` | Done |
+| `benchmarks run` | `run` | Done (folded into `run` with `benchmark=` / `benchmarks=`) |
 | `storage gc` | `storage-gc` | Blocked on gap 2 |
 | `diag probe` | none | No equivalent |
 | `diag memseq` | none | No equivalent |
 | `settings run` | none | Divergence |
 | `worker` | none | Divergence |
-| `auth set-device` | none | Buildable |
+| `auth set-device` | `auth-set-device` | Done |
 
-Reading the right-hand column: **20 of the 34 are covered by 19 of the 20
-verbs**, because `bench` and the bare form both mean `run`, and `auth-whoami`
-answers to no iOS leaf at all. Two more are buildable today and need no
-decision: `job run`, and `auth set-device`, whose two device labels are local on
-both platforms and whose `client_details` is the `PATCH /clients/me` Android
-already makes at startup. Seven need the network. One waits on gap 2 for a quota
-to collect against. Two have no Android equivalent to write. The last two rows
-are one divergence, not two: `settings run` is iOS's spelling of `worker`, and
-Android's claim loop is CLI-side.
+Reading the right-hand column: **29 of the 34 are covered by 27 of the 28
+verbs**, because `bench`, the bare form and `benchmarks run` all mean `run`,
+and `auth-whoami` answers to no iOS leaf at all. One waits on gap 2 for a
+quota to collect against. Two have no Android equivalent to write. The last
+two rows are one divergence, not two: `settings run` is iOS's spelling of
+`worker`, and Android's claim loop is CLI-side.
 
-Thirteen of the 20 only read, `run` starts work, and six delete or write. The
-component is exported, so a verb that destroys data wants its own decision
+Thirteen of the 28 only read, `run` starts work, and fourteen delete or write.
+The component is exported, so a verb that destroys data wants its own decision
 rather than arriving as a side effect of adding a listing. The local deletes
 were allowed on the grounds that the gate is `WRITE_SECURE_SETTINGS`, and anyone
 with adb can already `pm uninstall` the app and take the same data with it.
 (This protection is incomplete: the permission also carries `development`, so an app granted it
 over adb reaches these verbs without being able to uninstall anything. See
-`HeadlessCaller.kt`.)
+`HeadlessCaller.kt`.) What a verb does to the device is no longer inferred from
+its name either: each one declares a `Kind` of RUN, READ or MUTATE, so adding a
+verb cannot skip the question.
 
 `auth-whoami` is the one Android verb with no iOS leaf. iOS answers the same
 question with `auth me local=1`, which prints `client_id`, `server_url` and the
 public key from storage without the signing key, so the two could converge on
 one spelling.
 
-Six Done rows carry a difference, recorded here so none is re-filed as a bug.
+Seven Done rows carry a difference, recorded here so none is re-filed as a bug.
 
 - **`models-rm` with both selectors narrows on Android and does not on iOS.**
   iOS returns on `name` before it consults `repo`, so `name=X repo=Y` deletes
@@ -195,6 +208,17 @@ Six Done rows carry a difference, recorded here so none is re-filed as a bug.
   `jobId/cellId`.** iOS's `ResultId.parse` requires both segments. A cell id is a
   UUID and unique across jobs, and the results walk already maps it back to its
   job, so the pair would be a second thing to keep in step.
+- **`models-pull` finishes after the invocation returns; iOS's does not.** iOS
+  holds the headless process open for the transfer and exits with its status, so
+  the command returns when the fetch ends. Android cannot: the transfer is a
+  WorkManager job running in this same process, so blocking the caller's thread
+  starves the work it is waiting on, which is exactly how the first version
+  deadlocked. The activity therefore finishes immediately and prints `PULLING`
+  with the sentinel, then `FETCHED` or `FAILED` from a background thread while a
+  foreground hold keeps the process off the cached bucket. A fleet script waits
+  for that second line rather than for the command. A model already on disk is
+  the exception and is answered synchronously, since the walk that would have
+  found it already has the files and their sizes.
 - **`auth-import` refuses in three cases iOS does not, and its success line is a
   different record.** The verb writes the device's identity, and the two
   operating systems hold that identity in stores with different failure modes.
@@ -254,46 +278,43 @@ Six Done rows carry a difference, recorded here so none is re-filed as a bug.
     carried** that it cannot store, because it holds one Hugging Face token slot
     rather than one per model, and prints it only when the count is not zero.
 
-  The refusal text differs too: it points at Settings rather than at an `auth
-  reset` verb, which Android does not have.
+  The refusal text differs too: it points at Settings rather than at the `auth
+  reset` verb Android also has.
 
   The read verbs beside it differ less. `auth-whoami` and `auth-me` print iOS's
   fields in iOS's order. `auth-export` also prints `device_labels=no
   settings=no`, which iOS's `auth export` line does not carry.
 
-`job run` is buildable in the same sense the deletes were: the machinery is
-already here and blocking. iOS's `job run --id --scope` flips the scoped
-terminal cells back to pending and re-runs them on the shared runner, which is
-what `JobController.rerunCells` and `retryFailed` already do on Android, and
-what the Jobs screen calls. What it needs is the rest of the scope vocabulary:
-`retryFailed` already is iOS's `failed` scope, and what has no Android spelling
-is `cancelled`, since `rerunCells` takes explicit cell ids. A rerun starts work,
-so it carries the running-job and submission questions `run` carries rather
-than the ones the deletes raised.
+`job run` needed no new vocabulary in the end. `JobController.resume` flips
+CANCELLED cells back to pending and `retryFailed` flips FAILED ones, so both of
+iOS's scopes were already built and already called by the Jobs screen. The
+verb is iOS's vocabulary including its default: no scope means `cancelled`,
+because resuming is the paused job page's primary action on both clients, and
+defaulting to `failed` would silently retry cells the caller never named while
+`rerunCells` cleared their artifacts on the way. An empty scope is a refusal
+rather than a failure, so a script reading exit codes can tell "nothing to do"
+from "the run broke".
 
-**Identity bundles do not cross to Android.** The CLI and iOS write and read the
-same flat version-1 record (`client_id`, `server_url`, `private_key_hex`; iOS
-adds its Hugging Face tokens as optional fields the CLI ignores), so a token
-from either restores on the other
-([moving an identity](pipette-cli/usage.md#moving-an-identity-to-another-machine)). Android
-writes and reads only the older shape, with `client_id` and `server_url` nested
-under `registration` and `device_labels`, `settings` and `model_tokens` written
-empty (`IdentityBundle.kt`). iOS still reads that shape, so an Android bundle
-restores on iOS. The CLI does not read it, and Android refuses a flat bundle
-from either, so iOS-to-Android and CLI-to-Android restores fail. Closing it is
-Android's decoder reading the flat record, then its encoder writing it. Android
-keeps its key encrypted under a Keystore AES key and readable in process, the
-same custody shape as iOS, so the verbs needed no new mechanism.
+**Identity bundles cross between CLI, iOS, and Android.** The CLI, iOS, and
+Android write and read the same flat version-1 record (`client_id`,
+`server_url`, `private_key_hex`; iOS and Android add their Hugging Face tokens
+as optional fields the CLI ignores), so a token from any of the three restores
+on the others ([moving an identity](pipette-cli/usage.md#moving-an-identity-to-another-machine)).
+Android and iOS still decode the legacy shape with `client_id` and `server_url`
+nested under `registration` (`IdentityBundle.kt`), so older exported bundles
+remain restorable. Android keeps its key encrypted under a Keystore AES key and
+readable in process, the same custody shape as iOS, so the verbs needed no new
+mechanism.
 
 What separated the local rows from the ones that need the network is
 **mechanism**, not risk. `HeadlessRunActivity` is a synchronous `Activity` that
 finishes in `onCreate`, and `JobStore`, `ModelStore` and `Secrets` are all
-blocking, so the deletes, the export and the identity pair needed no seam at
-all, and neither would `job run`. The intuitive split, "the destructive ones are
-the hard ones", is not the one the code is organized around: the deletes were
-the easy half to build and the careful half to decide.
+blocking, so the deletes, the export, the identity pair and `job-run` needed no
+seam at all. The intuitive split, "the destructive ones are the hard ones", is
+not the one the code is organized around: the deletes were the easy half to
+build and the careful half to decide.
 
-`auth-me` is the one verb that crosses that line, and it costs one
+`auth-me` is the first verb to cross that line, and what it cost is one
 `runBlocking(Dispatchers.IO)` in `HeadlessFacts`: the socket work moves off the
 main thread, because Android throws `NetworkOnMainThreadException` otherwise,
 and the main thread blocks on the result so `onCreate` stays synchronous. That
@@ -301,6 +322,16 @@ is affordable for a read that answers one question and finishes. The verbs
 still listed as needing the network *publish*: a submission, a registration, a
 sync. Each has progress, retries and partial failure to report, which is what
 wants a real seam rather than a blocking call.
+
+`models-pull` needed a seam anyway, for a reason neither side of that split
+predicted, and it is the part worth carrying forward. `ensureWeights` is blocking
+too, but the transfer it waits on is a WorkManager job running in this same
+process, so blocking the caller starves the work the caller is waiting for.
+Blocking is not the same as safe to call from `onCreate`. The arrangement that
+works is `HeadlessPull`, and it is the runner's: finish the activity, hold the
+foreground notification `JobOrchestratorService` already holds, do the work on a
+background thread, and release the hold in a `finally` so a failure cannot strand
+a notification.
 
 Two named omissions:
 
@@ -466,19 +497,20 @@ directory transfer to one resolved commit. Android has no quota or eviction at
 all (gap 2). [storage-quota.md](storage-quota.md) records how iOS admission
 diverges from the CLI's sweep after publish.
 
-## Gap 12: Android does not declare the benchmark it ran
+## Gap 12: declaring the benchmark a result ran (closed)
 
 A submission may carry `benchmark_type` with `benchmark_params`, which mgmt
 checks against its catalog
 ([pipette-mgmt docs/httpapi.md](https://github.com/Liquid4All/pipette-mgmt/blob/main/docs/httpapi.md)).
 The CLI sends the pair on every run (`BenchmarkParams::from` the definition it
 ran), and so does iOS (`PlanTypes/Benchmark/Params.swift`, set by
-`buildSubmissionPayloadFromRun`). Android does not, so a stale or edited
-definition on an Android phone is still filed under the id.
+`buildSubmissionPayloadFromRun`).
 
-The keys are optional, so Android loses nothing but the check. Closing it is
-wiring: project the benchmark model into the same fields and put both keys on
-the payload.
+Android now does too: `LocalStorage.writePayload` writes both keys from
+`plantypes.BenchmarkParams.from` the definition the cell ran, and
+`LocalStoragePayloadParamsTest` holds each runnable kind to the contract's
+`params.json`. A stale or edited definition on an Android phone is now refused
+instead of filed under the id.
 
 ## Gap 13: neither app sends its runtime output
 
@@ -601,8 +633,8 @@ Do not file these.
   - iOS offers GGUF, MLX, ONNX Runtime GenAI and Vault members. Android offers
     Hugging Face `gguf_text` members only.
   - iOS refreshes at launch, after registration, on pull-to-refresh, and from
-    headless `sync`. Android refreshes at launch, after its profile report, and
-    after registration.
+    headless `sync`. Android refreshes at launch (after its profile report),
+    after registration, when opening Add Models, and from headless `sync`.
 - **An ambiguous `match=` resolves differently per client** (PIP-511). Three
   behaviors, not two. iOS refuses, preferring a row named exactly `match`, on
   the `bench` verb and on any deep link that named a model. iOS's bare sweep

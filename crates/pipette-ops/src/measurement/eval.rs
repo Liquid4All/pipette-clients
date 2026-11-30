@@ -957,6 +957,7 @@ mod tests {
 
     fn with_samples(samples: Option<Vec<Value>>) -> anyhow::Result<RunRequest> {
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::AppleFoundation(Default::default())),
             model: DeclaredBound::already_bound(Model::AppleFoundationText),
             runtime_flags: None,

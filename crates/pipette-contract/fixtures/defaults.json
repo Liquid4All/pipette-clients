@@ -174,6 +174,48 @@
       "default": null
     }
   },
+  "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "/benchmark_flags": {
+      "default": null
+    },
+    "/benchmark_flags/readiness": "absent",
+    "/benchmark_flags/readiness/max_wait_secs": "absent",
+    "/benchmark_flags/readiness/skip_thermal": "absent",
+    "/model_flags": {
+      "default": null
+    },
+    "/runtime_flags": {
+      "default": null
+    }
+  },
+  "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json": {
+    "/benchmark_flags": {
+      "default": null
+    },
+    "/model_flags": {
+      "default": null
+    },
+    "/runtime_flags": {
+      "default": null
+    },
+    "/runtime_flags/ctx_size": "absent",
+    "/runtime_flags/load_mode": "absent",
+    "/runtime_flags/n_ubatch": "absent",
+    "/runtime_flags/number_gpu_layers": "absent"
+  },
+  "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json": {
+    "/benchmark_flags": {
+      "default": null
+    },
+    "/model_flags": {
+      "default": null
+    },
+    "/model_flags/enable_thinking": "absent",
+    "/runtime_flags": {
+      "default": null
+    },
+    "/runtime_flags/ctx_size": "absent"
+  },
   "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.decode_throughput.llamacpp_ios_pipette.gguf_text.json": {
     "/benchmark_flags": {
       "default": null
@@ -493,7 +535,10 @@
     "/ipc": "absent"
   },
   "runtime_flags/decode_throughput.docker_vllm.torch.float.json": {
-    "/dtype": "absent"
+    "/dtype": "absent",
+    "/envs": "absent",
+    "/raw": "absent",
+    "/shm_size": "absent"
   },
   "runtime_flags/decode_throughput.llamacpp_cli_stock_tools.gguf_text.on.json": {
     "/flash_attention": "absent"

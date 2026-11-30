@@ -60,6 +60,7 @@ fn a_tokenizer_helper_that_has_gone_fails_the_cell() -> anyhow::Result<()> {
     let model: Model =
         serde_json::from_value(json!({"type": "mlx", "source": "absolute_dir", "dir": model_dir}))?;
     let request = RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(runtime),
         model: DeclaredBound::already_bound(model),
         runtime_flags: None,

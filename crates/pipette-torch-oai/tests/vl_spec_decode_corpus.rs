@@ -68,6 +68,7 @@ fn a_corpus_cell_asks_the_context_for_its_dataset_first() -> anyhow::Result<()> 
         .context("the fixture pins a dataset")?;
     let absent = |name: &str| AbsolutePath::try_new(root.path().join(name).display().to_string());
     let req = RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(Runtime::UvSglang(UvSglang {
             server_version: UvServerVersion::try_new("test".to_owned())?,
             build: UvBuild::try_new("cu130".to_owned())?,

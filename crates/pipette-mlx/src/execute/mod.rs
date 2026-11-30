@@ -45,6 +45,7 @@ pub fn run(
         model_flags,
         benchmark_flags,
         benchmark: definition,
+        reps: _,
     } = req;
     // Checked only in the corpus arm: no other MLX kind reads runtime flags.
     let runtime_flag_ref = req.runtime_flags_ref();
@@ -69,6 +70,7 @@ pub fn run(
             measurement::require_one_in_flight(definition, ONE_AT_A_TIME)?;
             prefill_throughput::run(
                 benchmark,
+                req.reps,
                 &venv_python?,
                 &ResolvedMlxModel::try_from(&model.bound)?,
                 readiness_gate,
@@ -80,6 +82,7 @@ pub fn run(
             measurement::require_one_in_flight(definition, ONE_AT_A_TIME)?;
             decode_throughput::run(
                 benchmark,
+                req.reps,
                 &venv_python?,
                 &ResolvedMlxModel::try_from(&model.bound)?,
                 readiness_gate,
@@ -91,6 +94,7 @@ pub fn run(
             measurement::require_one_in_flight(definition, ONE_AT_A_TIME)?;
             end_to_end_latency::run(
                 benchmark,
+                req.reps,
                 &venv_python?,
                 &ResolvedMlxModel::try_from(&model.bound)?,
                 readiness_gate,
@@ -153,6 +157,7 @@ pub fn run(
         }
         BenchmarkDefinition::VlThroughput(benchmark) => vl_throughput::run(
             benchmark,
+            req.reps,
             benchmark_flags.as_ref(),
             &venv_python?,
             &ResolvedMlxModel::try_from(&model.bound)?,

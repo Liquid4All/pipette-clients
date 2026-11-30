@@ -861,6 +861,11 @@ class ShellViewModel(app: Application) : AndroidViewModel(app), ShellActions {
     }
   }
 
+  /** Fetch the model list for the current registration in the background. Does nothing for an unregistered device. */
+  fun refreshModelListAsync() {
+    viewModelScope.launch(Dispatchers.IO) { refreshModelList() }
+  }
+
   /** Fetch the model list for the current registration. Blocking; call on IO. Does nothing for an unregistered device. */
   private fun refreshModelList() {
     val registration = storage.loadRegistration() ?: return
@@ -883,7 +888,11 @@ class ShellViewModel(app: Application) : AndroidViewModel(app), ShellActions {
       runCatching { BenchmarkSync.sync(serverUrl, container.benchmarkStore, container.managementClient) }
         // load() re-reads index.json — keep it on IO (this whole coroutine runs there) so the disk read never lands on the main thread.
         .onSuccess { BenchmarkCatalog.load(container.benchmarkStore) }
-        .onFailure { Log.w("ShellViewModel", "benchmark catalog sync failed", it) }
+        .onFailure {
+          // Cancellation is not a sync failure: the scope is gone, so there is nothing to log to or load into.
+          if (it is CancellationException) throw it
+          Log.w("ShellViewModel", "benchmark catalog sync failed", it)
+        }
     }
   }
 

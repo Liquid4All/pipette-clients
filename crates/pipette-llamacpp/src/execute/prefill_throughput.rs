@@ -89,6 +89,7 @@ fn time_left(started: Instant) -> Duration {
 )]
 pub fn run(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: PrefillThroughputLlamacppCliStockToolsGgufText,
     flavor: &LlamaCppFlavor,
     program: &ResolvedLlamaBench,
@@ -114,7 +115,7 @@ pub fn run(
     let mut rep = 0;
     let result = measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         warmup,
@@ -158,8 +159,13 @@ pub fn run(
 
 /// A batch: `llama-batched-bench` prefilling `parameter_batch_size` prompts
 /// together, once per rep, read as their totals and the one time they share.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the request's parts, and the seams its entry takes"
+)]
 pub fn run_batched(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: PrefillThroughputLlamacppCliStockToolsGgufText,
     program: &ResolvedLlamaBatchedBench,
     model: &ResolvedGgufTextModel,
@@ -175,7 +181,7 @@ pub fn run_batched(
     let mut runs = Vec::new();
     let result = measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Inline,

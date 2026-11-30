@@ -4,7 +4,9 @@ import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.FakeAead
 import ai.liquid.pipette.IdentityBundle
 import ai.liquid.pipette.LocalStorage
+import ai.liquid.pipette.Model
 import ai.liquid.pipette.ModelFile
+import ai.liquid.pipette.ModelUri
 import ai.liquid.pipette.PrivateKeyHex
 import ai.liquid.pipette.Secrets
 import androidx.test.core.app.ApplicationProvider
@@ -33,6 +35,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = android.app.Application::class)
 class HeadlessActTest {
 
+  private val coordinate = "gguf-text://repo=LiquidAI/LFM2.5-230M-GGUF&path=LFM2.5-230M-Q4_0.gguf"
+
   private val storage by lazy { LocalStorage(ApplicationProvider.getApplicationContext()) }
 
   /**
@@ -43,8 +47,42 @@ class HeadlessActTest {
    */
   private val secrets by lazy { Secrets(ApplicationProvider.getApplicationContext(), FakeAead()) }
 
+  /** What each fake run operation was asked to do, so a test asserts the controller call rather than its effect. */
+  private val resumed = mutableListOf<String>()
+  private val retried = mutableListOf<String>()
+
+  /** What `models-pull` handed off, since the act's job is to start the fetch and say so, not to perform it. */
+  private val pulled = mutableListOf<Pair<Model, String>>()
+
+  private fun tools(externalFilesDir: File? = null, secrets: Secrets = this.secrets) =
+    HeadlessAct.Tools(
+      storage = storage,
+      secrets = secrets,
+      runs =
+        object : HeadlessAct.Runs {
+          override fun resume(jobId: String) {
+            resumed += jobId
+          }
+
+          override fun retryFailed(jobId: String) {
+            retried += jobId
+          }
+        },
+      pulls =
+        HeadlessAct.Pulls { ref, spelling ->
+          pulled += ref to spelling
+          true
+        },
+      externalFilesDir = externalFilesDir,
+    )
+
+  @org.junit.After
+  fun tearDown() {
+    ai.liquid.pipette.BenchmarkCatalog.load(ai.liquid.pipette.fakes.InMemoryBenchmarkStore())
+  }
+
   private fun perform(outcome: HeadlessMutate.Outcome, verb: String, externalFilesDir: File? = null) =
-    HeadlessAct.perform(outcome, storage, secrets, verb, externalFilesDir)
+    HeadlessAct.perform(outcome, tools(externalFilesDir), verb)
 
   private fun onDiskModel(repo: String, name: String, bytes: Int = 4): ModelFile {
     val file = File(File(storage.modelsDir, repo).apply { mkdirs() }, name)
@@ -239,6 +277,87 @@ class HeadlessActTest {
     assertEquals("bytes= is the file's own length", "bytes=${written.length()}", line.substringAfterLast(" "))
   }
 
+  /** `scope=cancelled` resumes, which is the operation the app already had for a paused job. */
+  @Test
+  fun rerunningACancelledScopeResumesTheJob() {
+    val outcome = HeadlessMutate.Outcome.RerunJob("job-1", HeadlessMutate.RunScope.CANCELLED, setOf("cell-0", "cell-1"))
+
+    val report = HeadlessAct.perform(outcome, tools(), "job-run")
+
+    assertEquals(listOf("STARTED job=job-1 scope=cancelled cells=2"), report.lines)
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals("resume, not retryFailed", listOf("job-1"), resumed)
+    assertTrue(retried.isEmpty())
+  }
+
+  /** `scope=failed` takes the other operation, and the two must not be swapped: they reset different cells and only one clears artifacts. */
+  @Test
+  fun rerunningAFailedScopeRetriesInstead() {
+    val outcome = HeadlessMutate.Outcome.RerunJob("job-1", HeadlessMutate.RunScope.FAILED, setOf("cell-0"))
+
+    val report = HeadlessAct.perform(outcome, tools(), "job-run")
+
+    assertEquals(listOf("STARTED job=job-1 scope=failed cells=1"), report.lines)
+    assertEquals(listOf("job-1"), retried)
+    assertTrue(resumed.isEmpty())
+  }
+
+  /** A controller that throws is reported, not escaped: the run operations `require` their preconditions rather than returning a result. */
+  @Test
+  fun aRunOperationThatThrowsIsReported() {
+    val throwing =
+      HeadlessAct.Tools(
+        storage = storage,
+        secrets = secrets,
+        runs =
+          object : HeadlessAct.Runs {
+            override fun resume(jobId: String) = error("A job is already running")
+
+            override fun retryFailed(jobId: String) = error("unused")
+          },
+        pulls = tools().pulls,
+        externalFilesDir = null,
+      )
+
+    val report = HeadlessAct.perform(HeadlessMutate.Outcome.RerunJob("job-1", HeadlessMutate.RunScope.CANCELLED, setOf("c")), throwing, "job-run")
+
+    assertEquals(listOf("FAILED job-run: A job is already running"), report.lines)
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+  }
+
+  /**
+   * A pull is accepted and handed off, and says so rather than reporting bytes it has not fetched yet.
+   *
+   * The act deliberately does not wait: see [HeadlessPull] for the deadlock that waiting here caused on a device.
+   */
+  @Test
+  fun pullingHandsTheFetchOffAndReportsAcceptance() {
+    val ref = (ModelUri.parse(coordinate) as ModelUri.Result.Ok).model
+
+    val report = HeadlessAct.perform(HeadlessMutate.Outcome.PullModel(ref, coordinate), tools(), "models-pull")
+
+    assertEquals(emptyList<String>(), report.lines)
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals(listOf(ref to coordinate), pulled)
+  }
+
+  /**
+   * A model already here is answered from the walk, with no fetch started at all.
+   *
+   * The common case for a provisioning script, and the one that stays synchronous: it asks whether the device is ready and is told, on one line, from
+   * facts the resolution already had.
+   */
+  @Test
+  fun aModelAlreadyHereIsReportedWithoutStartingAnything() {
+    val file = ModelFile(name = "LFM2.5-230M-Q4_0.gguf", path = "/models/x.gguf", sizeBytes = 149_080_928L, hfRepo = "LiquidAI/LFM2.5-230M-GGUF")
+
+    val report = HeadlessAct.perform(HeadlessMutate.Outcome.ModelPresent(listOf(file), coordinate), tools(), "models-pull")
+
+    assertEquals(listOf("PRESENT model='$coordinate' path=/models/x.gguf bytes=149080928"), report.lines)
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertTrue("nothing was handed off", pulled.isEmpty())
+  }
+
   /** A refusal is carried through unchanged: [HeadlessMutate] words it, and nothing here re-decides it. */
   @Test
   fun aRefusalIsPassedThroughAsIs() {
@@ -266,7 +385,7 @@ class HeadlessActTest {
     assertEquals(report.lines.toString(), HeadlessRunActivity.EXIT_OK, report.exit)
     assertEquals(
       listOf(
-        "IMPORTED identity client_id=ev1_a3f8c2d1 server_url=https://pipette.liquid.ai " +
+        "IMPORTED identity client_id=\"ev1_a3f8c2d1\" server_url=\"https://pipette.liquid.ai\" " +
           "signing_key=ok registration=ok replaced_key=false hf_tokens=1"
       ),
       report.lines,
@@ -349,7 +468,7 @@ class HeadlessActTest {
     val tokenHostile = Secrets(ApplicationProvider.getApplicationContext(), TokenHostileAead())
     val outcome = HeadlessMutate.Outcome.ImportIdentity(bundle(), observedKey = null)
 
-    val report = HeadlessAct.perform(outcome, storage, tokenHostile, "auth-import", null)
+    val report = HeadlessAct.perform(outcome, tools(secrets = tokenHostile), "auth-import")
 
     assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
     assertTrue(report.lines.single(), report.lines.single().endsWith("hf_tokens=0 hf_tokens_failed=1"))
@@ -368,7 +487,7 @@ class HeadlessActTest {
     val sealFails = Secrets(ApplicationProvider.getApplicationContext(), FakeAead(failEncrypt = true))
     val outcome = HeadlessMutate.Outcome.ImportIdentity(bundle(), observedKey = null)
 
-    val report = HeadlessAct.perform(outcome, storage, sealFails, "auth-import", null)
+    val report = HeadlessAct.perform(outcome, tools(secrets = sealFails), "auth-import")
 
     assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
     assertTrue(report.lines.single(), report.lines.single().startsWith("FAILED auth-import: could not stage the signing key"))
@@ -448,7 +567,7 @@ class HeadlessActTest {
     assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
     assertTrue(report.lines.single(), report.lines.single().startsWith("FAILED auth-import: a registration is claiming this device"))
     // The device holds no registration here, so only the offered identity can be named. `pipette-auth` keeps this line.
-    assertTrue("names the offered identity, got: ${report.lines.single()}", report.lines.single().endsWith(" bundle_client_id=ev1_a3f8c2d1"))
+    assertTrue("names the offered identity, got: ${report.lines.single()}", report.lines.single().contains(" bundle_client_id=\"ev1_a3f8c2d1\""))
     assertEquals(null, storage.loadRegistration())
     assertTrue("the registration can still complete", secrets.promotePendingPrivateKey())
     assertEquals(registering, secrets.exportPrivateKeyHex()?.let { IdentityBundle.publicKeyHexOf(PrivateKeyHex(it)) })
@@ -469,5 +588,314 @@ class HeadlessActTest {
     assertEquals(report.lines.toString(), HeadlessRunActivity.EXIT_OK, report.exit)
     assertEquals(HeadlessTestFixtures.privateKeyHex().value, secrets.exportPrivateKeyHex())
     assertEquals(HeadlessTestFixtures.registration(), storage.loadRegistration())
+  }
+
+  @Test
+  fun resettingIdentityClearsRegistrationAndSigningKeyButPreservesHfToken() {
+    val key = HeadlessTestFixtures.privateKeyHex()
+    assertEquals(Secrets.KeyReplacement.REPLACED, secrets.replacePrivateKeyHex(key.value, expected = null))
+    val reg = HeadlessTestFixtures.registration()
+    storage.saveRegistration(reg)
+    storage.saveDeviceLabels(
+      ai.liquid.pipette.DeviceLabels(deviceName = "Lab Phone", deviceFormFactor = ai.liquid.pipette.plantypes.DeviceFormFactor.PHONE)
+    )
+    assertTrue(secrets.saveHfToken("hf_preserved"))
+    val customTools = tools()
+    customTools.benchmarkStore.writeIndex("""[{"id":"remote_b"}]""")
+    customTools.benchmarkStore.writeLocal("local_b", """{"id":"local_b"}""")
+
+    val outcome = HeadlessMutate.Outcome.ResetIdentity(clientId = reg.clientId, serverUrl = reg.serverUrl, remoteBenchmarks = 4, unsubmitted = 0)
+    val report = HeadlessAct.perform(outcome, customTools, "auth-reset")
+
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals(
+      listOf("RESET identity client_id=\"${reg.clientId}\" server_url=\"${reg.serverUrl}\" remote_benchmarks=4 unsubmitted=0"),
+      report.lines,
+    )
+    assertEquals(null, secrets.exportPrivateKeyHex())
+    assertEquals(null, storage.loadRegistration())
+    assertEquals(ai.liquid.pipette.DeviceLabels(), storage.loadDeviceLabels())
+    assertEquals(null, customTools.benchmarkStore.readIndex())
+    assertEquals("{\"id\":\"local_b\"}", customTools.benchmarkStore.readLocal("local_b"))
+    assertEquals("hf_preserved", secrets.loadHfToken())
+  }
+
+  /** A reset decided over one identity refuses when a different identity is current by the time it performs, and clears nothing. */
+  @Test
+  fun resettingRefusesWhenTheIdentityChangedAfterTheDecision() {
+    val key = HeadlessTestFixtures.privateKeyHex()
+    assertEquals(Secrets.KeyReplacement.REPLACED, secrets.replacePrivateKeyHex(key.value, expected = null))
+    val current = HeadlessTestFixtures.registration()
+    storage.saveRegistration(current)
+
+    val outcome = HeadlessMutate.Outcome.ResetIdentity(clientId = "ev1_other", serverUrl = current.serverUrl, remoteBenchmarks = 0, unsubmitted = 0)
+    val report = perform(outcome, "auth-reset")
+
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().startsWith("REFUSED auth-reset:"))
+    assertEquals(current, storage.loadRegistration())
+    assertEquals(key.value, secrets.exportPrivateKeyHex())
+  }
+
+  /** A reset decided while unregistered refuses when an identity registered in the queue gap, and clears nothing of it. */
+  @Test
+  fun resettingRefusesWhenAnIdentityRegisteredAfterAnUnregisteredDecision() {
+    val key = HeadlessTestFixtures.privateKeyHex()
+    assertEquals(Secrets.KeyReplacement.REPLACED, secrets.replacePrivateKeyHex(key.value, expected = null))
+    val current = HeadlessTestFixtures.registration()
+    storage.saveRegistration(current)
+
+    val outcome = HeadlessMutate.Outcome.ResetIdentity(clientId = null, serverUrl = null, remoteBenchmarks = 0, unsubmitted = 0)
+    val report = perform(outcome, "auth-reset")
+
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().startsWith("REFUSED auth-reset:"))
+    assertEquals(current, storage.loadRegistration())
+    assertEquals(key.value, secrets.exportPrivateKeyHex())
+  }
+
+  /** Labels land even when the client_details leg refuses for want of an identity, and the refusal is what the act reports. */
+  @Test
+  fun settingDevicePersistsLabelsAndReportsTheClientDetailsRefusal() {
+    val outcome =
+      HeadlessMutate.Outcome.SetDevice(
+        deviceName = "Pixel 10",
+        deviceFormFactor = null,
+        clientDetails = null,
+        registration = null,
+        clientDetailsRefusal = "this device holds no usable identity to update client_details; register it first",
+      )
+    val report = perform(outcome, "auth-set-device")
+
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().startsWith("REFUSED auth-set-device:"))
+    assertEquals("Pixel 10", storage.loadDeviceLabels().deviceName)
+  }
+
+  @Test
+  fun settingDeviceLabelsPersistsLocallyAndMergesExistingLabels() {
+    val first =
+      perform(
+        HeadlessMutate.Outcome.SetDevice(deviceName = "Pixel 10", deviceFormFactor = null, clientDetails = null, registration = null),
+        "auth-set-device",
+      )
+    assertEquals(HeadlessRunActivity.EXIT_OK, first.exit)
+    assertEquals(listOf("UPDATED device device_name=\"Pixel 10\""), first.lines)
+    assertEquals("Pixel 10", storage.loadDeviceLabels().deviceName)
+    assertEquals(null, storage.loadDeviceLabels().deviceFormFactor)
+
+    val second =
+      perform(
+        HeadlessMutate.Outcome.SetDevice(
+          deviceName = null,
+          deviceFormFactor = ai.liquid.pipette.plantypes.DeviceFormFactor.PHONE,
+          clientDetails = null,
+          registration = null,
+        ),
+        "auth-set-device",
+      )
+    assertEquals(HeadlessRunActivity.EXIT_OK, second.exit)
+    assertEquals(listOf("UPDATED device device_name=\"Pixel 10\" device_form_factor=phone"), second.lines)
+    assertEquals("Pixel 10", storage.loadDeviceLabels().deviceName)
+    assertEquals(ai.liquid.pipette.plantypes.DeviceFormFactor.PHONE, storage.loadDeviceLabels().deviceFormFactor)
+  }
+
+  @Test
+  fun initLocalBenchmarksSeedsStandardCatalogAndUpdatesOnSecondCall() {
+    val expected = ai.liquid.pipette.StandardBenchmarks.standardLocalBenchmarks().size
+    val first = perform(HeadlessMutate.Outcome.InitLocalBenchmarks, "benchmarks-init-local")
+    assertEquals(HeadlessRunActivity.EXIT_OK, first.exit)
+    assertEquals(listOf("SEEDED local_benchmarks created=$expected updated=0 total=$expected"), first.lines)
+
+    val second = perform(HeadlessMutate.Outcome.InitLocalBenchmarks, "benchmarks-init-local")
+    assertEquals(HeadlessRunActivity.EXIT_OK, second.exit)
+    assertEquals(listOf("SEEDED local_benchmarks created=0 updated=$expected total=$expected"), second.lines)
+  }
+
+  @Test
+  fun registerIdentityCallsRegistersAndReportsResult() {
+    val regData = HeadlessTestFixtures.registration()
+    val customTools =
+      tools()
+        .copy(
+          registers =
+            HeadlessAct.Registers { req ->
+              assertEquals("Liquid AI", req.organization)
+              assertEquals("ops@liquid.ai", req.contactEmail)
+              assertEquals("https://pipette.liquid.ai", req.serverUrl)
+              ai.liquid.pipette.ManagementClient.RegistrationResult(clientId = regData.clientId, status = regData.status)
+            }
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.RegisterIdentity(
+          serverUrl = "https://pipette.liquid.ai",
+          organization = "Liquid AI",
+          contactEmail = "ops@liquid.ai",
+          clientDetails = "Pixel 9",
+          preauthKey = null,
+        ),
+        customTools,
+        "auth-register",
+      )
+
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals(
+      listOf("REGISTERED client_id=\"${regData.clientId}\" server_url=\"${regData.serverUrl}\" status=\"${regData.status}\""),
+      report.lines,
+    )
+  }
+
+  /** A hostile server identity prints escaped: spaces in its values forge no fields on the REGISTERED line. */
+  @Test
+  fun aHostileServerIdentityIsEscapedOnTheRegisteredLine() {
+    val customTools =
+      tools()
+        .copy(
+          registers =
+            HeadlessAct.Registers {
+              ai.liquid.pipette.ManagementClient.RegistrationResult(clientId = "ev1_x status=approved", status = "pending review")
+            }
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.RegisterIdentity(
+          serverUrl = "https://pipette.liquid.ai",
+          organization = "Liquid AI",
+          contactEmail = "ops@liquid.ai",
+          clientDetails = "Pixel 9",
+          preauthKey = null,
+        ),
+        customTools,
+        "auth-register",
+      )
+
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().contains("client_id=\"ev1_x status=approved\""))
+    assertTrue(report.lines.single(), report.lines.single().contains("status=\"pending review\""))
+  }
+
+  @Test
+  fun syncServerCallsSyncsCatalogAndSubmitsPendingJobs() {
+    val regData = HeadlessTestFixtures.registration()
+    storage.saveRegistration(regData)
+    val manifest = HeadlessTestFixtures.manifest("job-1", cells = listOf(CellRunStatus.COMPLETED))
+    val customTools =
+      tools()
+        .copy(
+          syncsCatalog = HeadlessAct.SyncsCatalog { 4 },
+          submits = HeadlessAct.Submits { m, _ -> ai.liquid.pipette.ResultSubmissionOutcome(m, 1, emptyList()) },
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.Sync(serverUrl = regData.serverUrl, manifests = listOf(manifest), registration = regData),
+        customTools,
+        "sync",
+      )
+
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals(listOf("SYNCED server_url=\"${regData.serverUrl}\" benchmarks=4 submitted=1 errors=0"), report.lines)
+  }
+
+  /** A catalog outage does not block submissions, and the line says which half failed. */
+  @Test
+  fun syncStillSubmitsWhenTheCatalogPullFails() {
+    val regData = HeadlessTestFixtures.registration()
+    storage.saveRegistration(regData)
+    val manifest = HeadlessTestFixtures.manifest("job-1", cells = listOf(CellRunStatus.COMPLETED))
+    val customTools =
+      tools()
+        .copy(
+          syncsCatalog = HeadlessAct.SyncsCatalog { error("list fetch failed") },
+          submits = HeadlessAct.Submits { m, _ -> ai.liquid.pipette.ResultSubmissionOutcome(m, 1, emptyList()) },
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.Sync(serverUrl = regData.serverUrl, manifests = listOf(manifest), registration = regData),
+        customTools,
+        "sync",
+      )
+
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().contains("benchmarks=failed"))
+    assertTrue(report.lines.single(), report.lines.single().contains("submitted=1"))
+  }
+
+  /** One manifest whose submit throws does not discard the manifests after it. */
+  @Test
+  fun syncSubmitsRemainingManifestsAfterOneThrows() {
+    val regData = HeadlessTestFixtures.registration()
+    storage.saveRegistration(regData)
+    val first = HeadlessTestFixtures.manifest("job-1", cells = listOf(CellRunStatus.COMPLETED))
+    val second = HeadlessTestFixtures.manifest("job-2", cells = listOf(CellRunStatus.COMPLETED))
+    var calls = 0
+    val customTools =
+      tools()
+        .copy(
+          syncsCatalog = HeadlessAct.SyncsCatalog { 4 },
+          submits =
+            HeadlessAct.Submits { m, _ ->
+              calls += 1
+              if (calls == 1) error("batch submit failed") else ai.liquid.pipette.ResultSubmissionOutcome(m, 1, emptyList())
+            },
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.Sync(serverUrl = regData.serverUrl, manifests = listOf(first, second), registration = regData),
+        customTools,
+        "sync",
+      )
+
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertTrue(report.lines.single(), report.lines.single().contains("submitted=1"))
+    assertTrue(report.lines.single(), report.lines.single().contains("errors=1"))
+  }
+
+  /** Local labels persist even when the server `client_details` PATCH fails, matching CLI/iOS. */
+  @Test
+  fun setDeviceKeepsLocalLabelsWhenServerUpdateFails() {
+    val regData = HeadlessTestFixtures.registration()
+    storage.saveRegistration(regData)
+    storage.saveDeviceLabels(ai.liquid.pipette.DeviceLabels(deviceName = "Old Name"))
+    var patchCalled = false
+    val customTools =
+      tools()
+        .copy(
+          updatesClientDetails =
+            HeadlessAct.UpdatesClientDetails { _, _, _ ->
+              patchCalled = true
+              error("server down")
+            }
+        )
+
+    val report =
+      HeadlessAct.perform(
+        HeadlessMutate.Outcome.SetDevice(deviceName = "New Name", deviceFormFactor = null, clientDetails = "details", registration = regData),
+        customTools,
+        "auth-set-device",
+      )
+
+    assertTrue(patchCalled)
+    assertEquals(HeadlessRunActivity.EXIT_FAILURE, report.exit)
+    assertEquals(listOf("FAILED auth-set-device: server down"), report.lines)
+    assertEquals("New Name", storage.loadDeviceLabels().deviceName)
+  }
+
+  @Test
+  fun submitJobSubmitsCompletedUnsentCellsAndReportsSummary() {
+    val regData = HeadlessTestFixtures.registration()
+    storage.saveRegistration(regData)
+    val manifest = HeadlessTestFixtures.manifest("job-submit-1", cells = listOf(CellRunStatus.COMPLETED, CellRunStatus.COMPLETED))
+    val customTools = tools().copy(submits = HeadlessAct.Submits { m, _ -> ai.liquid.pipette.ResultSubmissionOutcome(m, 2, emptyList()) })
+
+    val report = HeadlessAct.perform(HeadlessMutate.Outcome.SubmitJob(manifest, regData), customTools, "job-submit")
+
+    assertEquals(HeadlessRunActivity.EXIT_OK, report.exit)
+    assertEquals(listOf("SUBMITTED job=job-submit-1 submitted=2 errors=0"), report.lines)
   }
 }

@@ -155,6 +155,92 @@ fn enum_names<T: DeserializeOwned>(authored: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Keeps the field names a struct's derived `Deserialize` hands its deserializer.
+#[derive(Debug)]
+struct Fields(Option<&'static [&'static str]>);
+
+impl de::Error for Fields {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self(None)
+    }
+}
+
+impl fmt::Display for Fields {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+impl std::error::Error for Fields {}
+
+/// A deserializer that answers a struct with the names of its fields, and anything
+/// else with nothing.
+struct FieldsProbe;
+
+impl<'de> de::Deserializer<'de> for FieldsProbe {
+    type Error = Fields;
+
+    fn deserialize_any<V: de::Visitor<'de>>(self, _: V) -> Result<V::Value, Fields> {
+        Err(Fields(None))
+    }
+
+    fn deserialize_struct<V: de::Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Fields> {
+        Err(Fields(Some(fields)))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+        byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+        identifier ignored_any
+    }
+}
+
+/// Every field the struct `T` reads, by its wire name, absorbed ones included.
+pub fn struct_fields<T: DeserializeOwned>() -> anyhow::Result<&'static [&'static str]> {
+    let Err(Fields(Some(fields))) = T::deserialize(FieldsProbe) else {
+        anyhow::bail!("{} is not a struct", short_name::<T>());
+    };
+    Ok(fields)
+}
+
+/// The fields of `fields` that `authored`, a flat flags ref, reads: each set in turn to
+/// each of its `candidates`, after its own value if it sets one. A knob is kept with the
+/// first value `reencode` reads and writes back as set; a field read but never written back (`doomloop`) is absorbed,
+/// and kept as `None`. A field the variant refuses whatever its value is left out.
+pub fn read_fields(
+    authored: &Value,
+    fields: &[&str],
+    candidates: &BTreeMap<String, Vec<Value>>,
+    reencode: ReencodeFn,
+) -> anyhow::Result<BTreeMap<String, Option<Value>>> {
+    let authored = authored.as_object().context("a flags ref is an object")?;
+    let mut read = BTreeMap::new();
+    for &field in fields {
+        let own = authored.get(field);
+        for value in own
+            .into_iter()
+            .chain(candidates.get(field).into_iter().flatten())
+        {
+            let mut set = authored.clone();
+            set.insert(field.to_owned(), value.clone());
+            let Ok(written) = reencode(&Value::Object(set)) else {
+                continue;
+            };
+            if written.get(field) == Some(value) {
+                read.insert(field.to_owned(), Some(value.clone()));
+                break;
+            }
+            read.entry(field.to_owned()).or_insert(None);
+        }
+    }
+    Ok(read)
+}
+
 /// `parts` as a file name spells them, joined by dots. A `/` cannot appear in a
 /// file name, so it is written `_` (`vl-spec-decode-corpus/1` as `vl-spec-decode-corpus_1`).
 fn file_name(parts: &[String]) -> String {

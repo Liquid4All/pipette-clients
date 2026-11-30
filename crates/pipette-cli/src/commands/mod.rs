@@ -246,7 +246,31 @@ pub enum RootCommand {
     /// Check that the external programs this host needs are present and working
     #[command(long_about = CHECK_LONG_ABOUT, after_help = CHECK_AFTER_HELP)]
     Check(CheckArgs),
+    /// Empty the buffer pool an NPU job leaves full (`DmaHeapPool` in /proc/meminfo)
+    #[command(long_about = EMPTY_DMA_HEAP_POOL_LONG_ABOUT)]
+    EmptyDmaHeapPool,
 }
+
+const EMPTY_DMA_HEAP_POOL_LONG_ABOUT: &str = "\
+Empty the buffer pool an NPU job leaves full (DmaHeapPool in /proc/meminfo).
+
+On the Galaxy S26 Ultra an NPU job leaves gigabytes in the pool of the kernel's
+DMA-BUF system heap. The kernel counts them as available, but the next model
+load swaps before the kernel takes them back.
+
+This command asks /dev/dma_heap/system, from a child process, for one buffer
+larger than the pool, and kills the child once the pool reads empty or free
+memory is down to 150 MiB. The pages of a request that was cut off become free
+memory. The heap takes the pool's 2 MiB pages first, then free memory, then the
+pool's 4 KiB pages, so free memory can dip by gigabytes for about 0.1 s. It
+uses no swap.
+
+It does nothing when the pool holds 256 MiB or less. It makes a second request
+a second later when the first leaves more than that, and exits non-zero when
+the second does too.
+
+Needs no root, no workspace and no server. The log line it ends with has the
+pool's size before and after.";
 
 /// The process entry point: the process-wide setup that can only happen once
 /// (signal handler, argv, the global `tracing` subscriber, the console), then
@@ -336,6 +360,7 @@ fn dispatch(cli: Cli, console: &mut dyn Console) -> anyhow::Result<()> {
         }) => runtimes::write_llamacpp_flavors(console),
         // Host facts, true before `init`, so this routes above the workspace.
         RootCommand::Check(args) => args.execute(&programs, console),
+        RootCommand::EmptyDmaHeapPool => execute_empty_dma_heap_pool(),
         command @ (RootCommand::Init
         | RootCommand::Models(_)
         | RootCommand::Runtimes(_)
@@ -356,6 +381,9 @@ fn dispatch(cli: Cli, console: &mut dyn Console) -> anyhow::Result<()> {
                 RootCommand::Check(_) => {
                     anyhow::bail!("check is handled before workspace open")
                 }
+                RootCommand::EmptyDmaHeapPool => {
+                    anyhow::bail!("empty-dma-heap-pool is handled before workspace open")
+                }
                 RootCommand::Models(args) => args.execute(&ws, &http, &programs, console),
                 RootCommand::Runtimes(args) => args.execute(&ws, &http, &programs, console),
                 RootCommand::Auth(args) => args.execute(&ws, &http, console).map_err(Into::into),
@@ -369,6 +397,16 @@ fn dispatch(cli: Cli, console: &mut dyn Console) -> anyhow::Result<()> {
             }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn execute_empty_dma_heap_pool() -> anyhow::Result<()> {
+    pipette_device::empty_dma_heap_pool()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn execute_empty_dma_heap_pool() -> anyhow::Result<()> {
+    anyhow::bail!("empty-dma-heap-pool is only supported on Linux and Android")
 }
 
 #[cfg(test)]

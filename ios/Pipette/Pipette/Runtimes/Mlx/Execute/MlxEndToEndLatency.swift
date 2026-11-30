@@ -12,6 +12,7 @@ nonisolated extension MlxExecute {
         _ benchmark: EndToEndLatencyBenchmark,
         model: ResolvedMlxModel,
         chunk: Int,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -27,7 +28,7 @@ nonisolated extension MlxExecute {
         return try await MlxRuntime.withFreshModel(path: model.dir, observer: observer) { lm in
             try await measuringCell(benchmark.benchmarkId, chunk: chunk) {
                 try await BenchmarkMeasurement.endToEnd(
-                    benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+                    benchmark, reps: reps, readinessGate: readinessGate,
                     observer: observer, warmup: .once, ctx: lm
                 ) { lm in
                     let cache = try lm.newCache(parameters: nil)

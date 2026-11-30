@@ -26,11 +26,12 @@ All contributors are expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md
 
 ## Getting started
 
-Clone with submodules. There are eight, all under `vendor/` and listed in
+Clone with submodules. There are nine, all under `vendor/` and listed in
 `.gitmodules`: `llama.cpp` (shared by the iOS and Android builds), `kleidiai`,
 `sentry-native`, `onnxruntime`, `onnxruntime-genai`, `llamacpp-prismml`,
-`llamacpp-prismml-b10828` and `llamacpp-lfm3` (upstream llama.cpp at a later
-commit). The last three are iOS
+`llamacpp-prismml-b10828`, `llamacpp-lfm3` (upstream llama.cpp at a later
+commit) and `llamacpp-b12645` (upstream llama.cpp at tag `b12645`). The last
+four are iOS
 [llama.cpp variants](docs/pipette-ios/build.md#llamacpp-variants).
 
 ```bash

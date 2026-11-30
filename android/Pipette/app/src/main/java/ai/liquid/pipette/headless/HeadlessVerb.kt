@@ -21,9 +21,9 @@ package ai.liquid.pipette.headless
  * adb can already `pm uninstall` this app and take the same data with it. The gate is the real boundary and a second one here would be ceremony. Not
  * airtight, and `HeadlessCaller` says where it leaks: the permission also carries `development`, so an app granted it over adb reaches these verbs.
  *
- * One verb reaches the network, and it reads: [AUTH_ME] asks the server what profile it holds for this device. The rest of the network family stays
- * absent, because submitting and registering *publish* rather than read, and that is the pass they want. Reaching the network from a synchronous
- * `onCreate` is what [needsNetwork] marks and `HeadlessFacts` pays for.
+ * [AUTH_ME] asks the server what profile it holds for this device. The network mutating verbs (register, submit, sync, set-device with details)
+ * publish rather than read, and `HeadlessRunActivity` dispatches them off the main thread. Reaching the network during gathering is what
+ * [needsProfileFetch] marks and `HeadlessFacts` pays for.
  */
 enum class HeadlessVerb(val spelling: String, val keys: Set<String>, val kind: Kind) {
   /** Start a benchmark run. The original and only behaviour of this surface, and what an invocation with no `verb=` still means. */
@@ -90,8 +90,8 @@ enum class HeadlessVerb(val spelling: String, val keys: Set<String>, val kind: K
   /**
    * The profile the management server holds for this device, live from `GET /clients/me`.
    *
-   * The only verb on this surface that reaches the network, and the only one whose answer can change while the device sits still: [STATUS] reports
-   * the `status` this device recorded at registration, and this reports the one the server holds now, which is how an operator confirms an approval
+   * The only verb whose gathering reaches the network, and the only one whose answer can change while the device sits still: [STATUS] reports the
+   * `status` this device recorded at registration, and this reports the one the server holds now, which is how an operator confirms an approval
    * landed.
    */
   AUTH_ME("auth-me", emptySet(), Kind.READ),
@@ -155,7 +155,62 @@ enum class HeadlessVerb(val spelling: String, val keys: Set<String>, val kind: K
    * what makes the refusal unforced. A key equal to the bundle's is no conflict, so a rerun after a half-finished import finishes the restore rather
    * than needing `force=1`. iOS draws both lines in the same places (`AuthCommands.import`).
    */
-  AUTH_IMPORT("auth-import", setOf("bundle", "force"), Kind.MUTATE);
+  AUTH_IMPORT("auth-import", setOf("bundle", "force"), Kind.MUTATE),
+
+  /**
+   * Re-run a job's terminal cells: `scope=cancelled` resumes the paused ones, `scope=failed` retries the failed ones.
+   *
+   * The scope vocabulary is iOS's, including its default. `job run` with no scope **resumes**, because that is the paused job page's primary action
+   * on both clients, and a caller who wanted the other one says so. Only those two values exist; there is no "all", since re-running a completed cell
+   * is what `run` is for.
+   *
+   * MUTATE rather than RUN even though it ends by starting a job. [Kind] selects which parser a verb goes through, and this one takes `id=`/`scope=`
+   * rather than the run grammar's model and benchmark selectors. It also earns the name on its own: both scopes rewrite cell statuses before anything
+   * executes, and `scope=failed` additionally clears those cells' stored artifacts through `JobRunner.rerunCells`.
+   */
+  JOB_RUN("job-run", setOf("id", "scope"), Kind.MUTATE),
+
+  /**
+   * Fetch the weights a coordinate names, without running anything.
+   *
+   * The verb whose absence made every device pass on this surface expensive: restoring a model deleted by `models-delete` otherwise takes a `run`,
+   * which downloads *and* benchmarks, so there is no way to provision a device without also producing a job and a result to clean up.
+   *
+   * Idempotent, and a model already on disk is a success rather than a refusal. A fleet script provisioning a device should be able to run this
+   * against a list of coordinates without branching on what happens to be there already, which is what `ensureModel` gives iOS.
+   */
+  MODELS_PULL("models-pull", setOf("model"), Kind.MUTATE),
+
+  /**
+   * Register a new Ed25519 identity with the management server (`POST /clients/register`).
+   *
+   * Refuses if the device already holds a registration or signing key, matching `pipette-cli` and iOS (`AuthCommands.register`), so an existing
+   * identity is never silently replaced; run [AUTH_RESET] first.
+   */
+  AUTH_REGISTER(
+    "auth-register",
+    setOf("organization", "contact_email", "client_details", "server_url", "preauth_key", "device_name", "device_form_factor"),
+    Kind.MUTATE,
+  ),
+
+  /**
+   * Delete the stored signing key, registration, device labels, and remote benchmark catalog.
+   *
+   * Refuses without `force=1` when unsubmitted results are present on disk, so pending measurements are not silently orphaned.
+   */
+  AUTH_RESET("auth-reset", setOf("force"), Kind.MUTATE),
+
+  /** Override local device identity labels (`device_name`, `device_form_factor`) or update server-side `client_details` (`PATCH /clients/me`). */
+  AUTH_SET_DEVICE("auth-set-device", setOf("device_name", "device_form_factor", "client_details"), Kind.MUTATE),
+
+  /** Submit completed unsubmitted cells for a single job (`id=`) to the management server. */
+  JOB_SUBMIT("job-submit", setOf("id"), Kind.MUTATE),
+
+  /** Pull the remote benchmark catalog and, when registered, submit pending results (optionally narrowed to one job via `id=`). */
+  SYNC("sync", setOf("id", "server_url"), Kind.MUTATE),
+
+  /** Seed the built-in local ladder and smoke benchmark definitions into the on-device store so the device can run offline before any server sync. */
+  BENCHMARKS_INIT_LOCAL("benchmarks-init-local", emptySet(), Kind.MUTATE);
 
   /** What a verb does to the device, declared rather than inferred. */
   enum class Kind {
@@ -192,15 +247,24 @@ enum class HeadlessVerb(val spelling: String, val keys: Set<String>, val kind: K
    * `mgmtSession` does.
    */
   val readsIdentity: Boolean
-    get() = this == AUTH_WHOAMI || this == AUTH_ME || this == AUTH_EXPORT || this == AUTH_IMPORT
+    get() =
+      this == AUTH_WHOAMI ||
+        this == AUTH_ME ||
+        this == AUTH_EXPORT ||
+        this == AUTH_IMPORT ||
+        this == AUTH_REGISTER ||
+        this == AUTH_RESET ||
+        this == AUTH_SET_DEVICE ||
+        this == JOB_SUBMIT ||
+        this == SYNC
 
   /**
-   * Whether answering this verb requires a management-server round trip.
+   * Whether gathering for this verb fetches the server held profile.
    *
-   * Only [AUTH_ME]. Everything else on this surface answers from the device, which is what lets `HeadlessRunActivity.onCreate` stay synchronous;
-   * `HeadlessFacts` pays for this one by blocking the main thread on an IO dispatcher rather than by making the whole surface asynchronous.
+   * Only [AUTH_ME]. The network mutating verbs (register, submit, sync, and set-device with details) reach the server in the act, dispatched off the
+   * main thread by `HeadlessRunActivity`; they need no profile gather, so this flag stays about the one fetch `HeadlessFacts` performs.
    */
-  val needsNetwork: Boolean
+  val needsProfileFetch: Boolean
     get() = this == AUTH_ME
 
   companion object {

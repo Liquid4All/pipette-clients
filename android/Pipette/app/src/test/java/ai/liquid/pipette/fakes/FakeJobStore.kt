@@ -1,6 +1,5 @@
 package ai.liquid.pipette.fakes
 
-import ai.liquid.pipette.BenchmarkType
 import ai.liquid.pipette.CpuAffinitySnapshot
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.JobStore
@@ -8,6 +7,8 @@ import ai.liquid.pipette.Model
 import ai.liquid.pipette.ReadinessPolicy
 import ai.liquid.pipette.RegistrationData
 import ai.liquid.pipette.RuntimeFlagRef
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkType
 
 /**
  * In-memory [JobStore] for JVM tests. Holds manifests by reference (so the cell-status mutations [JobRunner] makes are observable from the test), and
@@ -28,6 +29,7 @@ class FakeJobStore(
     val runtimeCpuBackend: String? = null,
     val benchmarkCpuAffinity: CpuAffinitySnapshot? = null,
     val runtimeFlags: RuntimeFlagRef? = null,
+    val benchmark: BenchmarkDefinition? = null,
   )
 
   private val manifests = mutableMapOf<String, JobManifest>()
@@ -82,9 +84,21 @@ class FakeJobStore(
     benchmarkType: BenchmarkType,
     readinessPolicy: ReadinessPolicy,
     benchmarkCpuAffinity: CpuAffinitySnapshot?,
+    benchmark: BenchmarkDefinition?,
   ) {
     payloadWrites +=
-      PayloadWrite(jobId, cellId, resultJson, runtimeVersion, benchmarkType, readinessPolicy, runtimeCpuBackend, benchmarkCpuAffinity, runtimeFlags)
+      PayloadWrite(
+        jobId,
+        cellId,
+        resultJson,
+        runtimeVersion,
+        benchmarkType,
+        readinessPolicy,
+        runtimeCpuBackend,
+        benchmarkCpuAffinity,
+        runtimeFlags,
+        benchmark,
+      )
   }
 
   override fun loadRegistration(): RegistrationData? = registration

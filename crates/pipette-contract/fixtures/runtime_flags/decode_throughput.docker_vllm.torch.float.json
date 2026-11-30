@@ -1,6 +1,13 @@
 {
   "benchmark_type": "decode_throughput",
   "dtype": "float",
+  "envs": [
+    "HF_HUB_OFFLINE=1"
+  ],
   "model_type": "torch",
-  "runtime_type": "docker_vllm"
+  "raw": [
+    "--enforce-eager"
+  ],
+  "runtime_type": "docker_vllm",
+  "shm_size": "16g"
 }

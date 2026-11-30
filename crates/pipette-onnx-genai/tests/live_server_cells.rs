@@ -71,6 +71,7 @@ fn every_cell_runs_through_the_server() -> anyhow::Result<()> {
     .into_iter()
     .try_for_each(|benchmark| -> anyhow::Result<()> {
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime.clone()),
             model: DeclaredBound::already_bound(model.clone()),
             runtime_flags: None,

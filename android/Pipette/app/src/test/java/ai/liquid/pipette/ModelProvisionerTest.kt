@@ -1,6 +1,8 @@
 package ai.liquid.pipette
 
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,6 +59,8 @@ class ModelProvisionerTest {
     records: () -> List<DownloadStore.Record>,
     isOnline: () -> Boolean = { true },
     deadlineMillis: Long = 10_000L,
+    fileLength: (String) -> Long = { 1L },
+    truncatedDestination: (String) -> String? = { null },
   ): ModelProvisioner {
     var clock = 0L
     return ModelProvisioner(
@@ -65,10 +69,15 @@ class ModelProvisionerTest {
       records = records,
       isOnline = isOnline,
       deadlineMillis = deadlineMillis,
-      pollMillis = 1_000L,
-      // No real sleeping: the poll advances the clock the provisioner reads, so a deadline case finishes instantly instead of in ten seconds.
-      sleep = { clock += it },
-      now = { clock },
+      fileLength = fileLength,
+      truncatedDestination = truncatedDestination,
+      polling =
+        ModelProvisioner.Polling(
+          pollMillis = 1_000L,
+          // No real sleeping: the poll advances the clock the provisioner reads, so a deadline case finishes instantly instead of in ten seconds.
+          sleep = { clock += it },
+          now = { clock },
+        ),
     )
   }
 
@@ -202,13 +211,98 @@ class ModelProvisionerTest {
   }
 
   @Test
+  fun `a zero byte file is refetched rather than reported present`() {
+    val downloads = Downloads()
+    val result = provisioner(downloads, onDisk = { setOf(weightsKey) }, records = { emptyList() }, fileLength = { 0L }).ensureWeights(textRef)
+
+    assertTrue("a truncated file must not satisfy the fetch: $result", result.isFailure)
+    assertEquals("the fetch must be re-enqueued", 1, downloads.enqueued.size)
+  }
+
+  @Test
+  fun `a cancelled wait returns without the transfer finishing`() {
+    val downloads = Downloads()
+    val result =
+      provisioner(downloads, onDisk = { emptySet() }, records = { listOf(record(weightsKey, DownloadWorker.STATE_RUNNING)) })
+        .ensureWeights(textRef, isCancelled = { true })
+
+    assertTrue("$result", result.exceptionOrNull()?.message?.contains("cancelled") == true)
+    assertTrue("a cancelled fetch must not enqueue", downloads.enqueued.isEmpty())
+  }
+
+  @Test
+  fun `awaitLoop exits promptly when cancelled after first poll`() {
+    val downloads = Downloads()
+    var polls = 0
+    val result =
+      provisioner(
+          downloads,
+          onDisk = { emptySet() },
+          records = {
+            polls += 1
+            listOf(record(weightsKey, DownloadWorker.STATE_RUNNING))
+          },
+        )
+        .ensureWeights(textRef, isCancelled = { polls >= 2 })
+
+    assertTrue("$result", result.exceptionOrNull()?.message?.contains("cancelled") == true)
+    assertEquals("should exit after first awaitLoop poll without hitting deadline", 2, polls)
+  }
+
+  @Test
+  fun `ensureOne succeeds if concurrent download completed before enqueue`() {
+    var resolved = false
+    val downloads =
+      object : ModelProvisioner.Downloads {
+        override fun resume(key: String) = Unit
+
+        override fun enqueue(url: String, repo: String?) {
+          resolved = true
+          throw IllegalArgumentException("already exists")
+        }
+      }
+    val p =
+      ModelProvisioner(
+        downloads = downloads,
+        records = { emptyList() },
+        resolvePath = { if (resolved) "/models/LFM2.5-230M-Q4_0.gguf" else null },
+        fileLength = { 1024L },
+        isOnline = { true },
+        polling = ModelProvisioner.Polling(sleep = {}),
+      )
+    val result = p.ensureWeights(textRef)
+    assertEquals(Result.success("/models/LFM2.5-230M-Q4_0.gguf"), result)
+  }
+
+  @Test
+  fun `truncatedDestination deletes zero byte file before enqueue`() {
+    val downloads = Downloads()
+    val tmpDir = kotlin.io.path.createTempDirectory("provisioner-trunc").toFile()
+    try {
+      val truncFile = File(tmpDir, "trunc.gguf").apply { writeBytes(ByteArray(0)) }
+      val p =
+        provisioner(
+          downloads = downloads,
+          onDisk = { emptySet() },
+          records = { emptyList() },
+          fileLength = { 0L },
+          truncatedDestination = { if (it == weightsKey) truncFile.absolutePath else null },
+        )
+      p.ensureWeights(textRef)
+      assertFalse("truncated destination must be deleted", truncFile.exists())
+      assertEquals(1, downloads.enqueued.size)
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
   fun `status is reported while a transfer is waited on`() {
     val seen = mutableListOf<String>()
     var looks = 0
     val onDisk = { if (looks++ >= 2) setOf(weightsKey) else emptySet() }
-    provisioner(Downloads(), onDisk = onDisk, records = { listOf(record(weightsKey, DownloadWorker.STATE_RUNNING)) }).ensureWeights(textRef) {
-      seen += it
-    }
+    provisioner(Downloads(), onDisk = onDisk, records = { listOf(record(weightsKey, DownloadWorker.STATE_RUNNING)) })
+      .ensureWeights(textRef, onStatus = { seen += it })
 
     assertTrue("$seen", seen.any { it.contains("lfm2-1.2b-q4_k_m.gguf") })
   }

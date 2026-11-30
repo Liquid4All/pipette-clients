@@ -24,7 +24,6 @@ pipette-artifacts-catalog.workspace = true
 pipette-device.workspace = true
 pipette-llamacpp.workspace = true
 pipette-memprobe.workspace = true
-pipette-torch-oai.workspace = true
 pipette-http.workspace = true
 pipette-mgmt-client.workspace = true
 pipette-ops.workspace = true
@@ -32,10 +31,6 @@ pipette-readiness.workspace = true
 pipette-subprocess.workspace = true
 pipette-programs.workspace = true
 pipette-wait.workspace = true
-pipette-onnx-genai.workspace = true
-pipette-openvino.workspace = true
-pipette-ovms.workspace = true
-pipette-trt-edgellm.workspace = true
 pipette-plan-types.workspace = true
 pipette-workspace.workspace = true
 serde.workspace = true
@@ -52,6 +47,17 @@ uuid.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 pipette-coreai.workspace = true
 pipette-mlx.workspace = true
+
+# The engines that serve through a host program (`docker`, `uv`) or a desktop-only
+# release archive. A phone has none of them, so the aarch64-linux-android build
+# leaves them out; `runtime_support` in src/run.rs refuses their runtimes there
+# before dispatch is reached.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+pipette-onnx-genai.workspace = true
+pipette-openvino.workspace = true
+pipette-ovms.workspace = true
+pipette-torch-oai.workspace = true
+pipette-trt-edgellm.workspace = true
 
 [dev-dependencies]
 pipette-programs = { workspace = true, features = ["test-support"] }

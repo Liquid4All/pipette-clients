@@ -276,6 +276,7 @@ pub fn fake_run_request_with_flags(
     runtime_flags: Option<RuntimeFlags>,
 ) -> RunRequest {
     RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(runtime),
         model: DeclaredBound::already_bound(model),
         runtime_flags,

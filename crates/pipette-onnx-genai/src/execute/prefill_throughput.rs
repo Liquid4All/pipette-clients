@@ -25,8 +25,13 @@ use crate::response;
 use crate::runtimes::ResolvedOnnxGenaiInstall;
 use crate::server;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the request's parts, and the seams its entry takes"
+)]
 pub(super) fn run(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     install: &ResolvedOnnxGenaiInstall,
     model: &ResolvedOnnxGenaiModel,
     timeout: Duration,
@@ -46,7 +51,7 @@ pub(super) fn run(
     let sampler = Sampler::start(onnx_server.pid(), SupportedWatch::OBSERVE)?;
     let ready = server::ready(&url)?;
     observer.outside(|| onnx_server.wait_ready(server::READY_TIMEOUT, ready))?;
-    let result = measure(benchmark, &url, timeout, readiness_gate, observer);
+    let result = measure(benchmark, reps, &url, timeout, readiness_gate, observer);
     let (memory, _) = sampler.stop();
     let result_data = result.map_err(|err| err.context(onnx_server.stop_with_tail()))?;
     Ok(RunResponseBuilder::new(result_data)
@@ -58,6 +63,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     base_url: &str,
     timeout: Duration,
     readiness_gate: ReadinessGate,
@@ -77,7 +83,7 @@ fn measure(
     let request = TimingRequest::text(Some(completions::MODEL), &prompt, 1);
     measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,

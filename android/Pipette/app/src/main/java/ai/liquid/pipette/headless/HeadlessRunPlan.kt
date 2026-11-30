@@ -1,7 +1,7 @@
 package ai.liquid.pipette.headless
 
 import ai.liquid.pipette.BenchmarkCatalog
-import ai.liquid.pipette.BenchmarkDefinition
+import ai.liquid.pipette.CatalogBenchmark
 import ai.liquid.pipette.ModelFile
 
 /**
@@ -20,7 +20,7 @@ object HeadlessRunPlan {
   }
 
   sealed interface BenchmarkSelection {
-    data class Resolved(val definitions: List<BenchmarkDefinition>) : BenchmarkSelection
+    data class Resolved(val definitions: List<CatalogBenchmark>) : BenchmarkSelection
 
     data class Unknown(val ids: List<String>) : BenchmarkSelection
 
@@ -34,7 +34,9 @@ object HeadlessRunPlan {
   fun selectBenchmarks(ids: List<String>): BenchmarkSelection {
     val selectable = BenchmarkCatalog.selectable
     if (ids.isEmpty()) return if (selectable.isEmpty()) BenchmarkSelection.Empty else BenchmarkSelection.Resolved(selectable)
-    val resolved = ids.map { it to BenchmarkCatalog.resolve(it) }
+    // A kind no Android engine runs (`vl_max_memory`, `vl_spec_decode`) is cached now that the mirror decodes it, but naming one is still the usage
+    // error it was when the catalog skipped it, rather than a planned cell that can only fail.
+    val resolved = ids.map { id -> id to BenchmarkCatalog.resolve(id)?.takeIf { it.type in BenchmarkCatalog.RUNNABLE_TYPES } }
     val unknown = resolved.filter { it.second == null }.map { it.first }
     return if (unknown.isNotEmpty()) BenchmarkSelection.Unknown(unknown) else BenchmarkSelection.Resolved(resolved.mapNotNull { it.second })
   }

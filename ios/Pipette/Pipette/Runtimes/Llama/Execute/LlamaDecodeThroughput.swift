@@ -7,6 +7,7 @@ nonisolated extension LlamaExecute {
     static func decodeThroughput(
         _ benchmark: DecodeThroughputBenchmark,
         _ inf: Inference,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -14,7 +15,7 @@ nonisolated extension LlamaExecute {
                                     addSpecial: true)
         let decodeTokens = Int(benchmark.parameterDecodeTokens.value)
         return try await BenchmarkMeasurement.decode(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .once, ctx: inf
         ) { inf in
             inf.resetContext()

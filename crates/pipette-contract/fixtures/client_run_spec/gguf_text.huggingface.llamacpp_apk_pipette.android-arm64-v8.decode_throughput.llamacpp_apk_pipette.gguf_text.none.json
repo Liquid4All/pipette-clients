@@ -1,0 +1,27 @@
+{
+  "benchmark": "decode_throughput_512_128",
+  "benchmark_flags": null,
+  "model": {
+    "org": "LiquidAI",
+    "path": "LFM2.5-350M-Q4_0.gguf",
+    "repo_name": "LFM2.5-350M-GGUF",
+    "source": "huggingface",
+    "type": "gguf_text"
+  },
+  "model_flags": null,
+  "runtime": {
+    "flavor": "android-arm64-v8",
+    "repository_url": "github.com/ggml-org/llama.cpp",
+    "repository_version": "b10216",
+    "type": "llamacpp_apk_pipette"
+  },
+  "runtime_flags": {
+    "benchmark_type": "decode_throughput",
+    "ctx_size": 1024,
+    "load_mode": "none",
+    "model_type": "gguf_text",
+    "n_ubatch": 512,
+    "number_gpu_layers": 99,
+    "runtime_type": "llamacpp_apk_pipette"
+  }
+}

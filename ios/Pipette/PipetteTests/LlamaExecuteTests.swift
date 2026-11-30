@@ -100,16 +100,27 @@ import Foundation
     @Test func prefillRunsWarmupPlusReps() async throws {
         let fake = FakeInference()
         let result = try await LlamaExecute.prefillThroughput(
-            prefill512, fake.make(), readinessGate: ready, observer: noObserver())
+            prefill512, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         guard case .prefillThroughput = result else { Issue.record("got \(result)"); return }
         #expect(fake.prefillCount == 6)   // 1 warmup + 5 reps
         #expect(fake.decodeCount == 0)
     }
 
+    @Test func thePlansRepetitionsSetTheMeasuredReps() async throws {
+        let fake = FakeInference()
+        let flags = BenchmarkFlags.prefillThroughputLlamacppIosPipetteGgufText(
+            repetitions: PositiveCount(validated: 3), readiness: nil)
+        _ = try await LlamaExecute.prefillThroughput(
+            prefill512, fake.make(), reps: BenchmarkMeasurement.reps(flags), readinessGate: ready,
+            observer: noObserver())
+        #expect(fake.prefillCount == 4)   // 1 warmup + 3 reps
+        #expect(BenchmarkMeasurement.reps(nil) == 5)
+    }
+
     @Test func decodeTimesFixedCountWithWarmup() async throws {
         let fake = FakeInference()
         let result = try await LlamaExecute.decodeThroughput(
-            decode512x100, fake.make(), readinessGate: ready, observer: noObserver())
+            decode512x100, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         guard case .decodeThroughput = result else { Issue.record("got \(result)"); return }
         #expect(fake.prefillCount == 6)
         #expect(fake.decodeCount == 6)
@@ -119,7 +130,7 @@ import Foundation
     @Test func endToEndRunsPrefillAndDecode() async throws {
         let fake = FakeInference()
         let result = try await LlamaExecute.endToEndLatency(
-            endToEnd512x256, fake.make(), readinessGate: ready, observer: noObserver())
+            endToEnd512x256, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         guard case .endToEndLatency = result else { Issue.record("got \(result)"); return }
         #expect(fake.prefillCount == 6)
         // e2e samples with EOG masked, as the crate's server is asked to; feeding tokens
@@ -136,7 +147,7 @@ import Foundation
     @Test func endToEndStopsAfterTheLastSample() async throws {
         let fake = FakeInference()
         _ = try await LlamaExecute.endToEndLatency(
-            endToEnd512x256, fake.make(), readinessGate: ready, observer: noObserver())
+            endToEnd512x256, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         #expect(fake.generateEnds == Array(repeating: .afterLastSample, count: 6))
     }
 
@@ -149,7 +160,7 @@ import Foundation
         await #expect(throws: DecodeMeasurementError.mismatch(
             field: "decode_tokens", actual: 99, expected: 100)) {
             try await LlamaExecute.decodeThroughput(
-                decode512x100, fake.make(), readinessGate: ready, observer: noObserver())
+                decode512x100, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         }
         #expect(fake.decodeCount == 1, "the warm-up is where a wrong-sized workload is caught")
     }
@@ -161,7 +172,7 @@ import Foundation
         await #expect(throws: EndToEndMeasurementError.mismatch(
             field: "decode_tokens", actual: 3, expected: 256)) {
             try await LlamaExecute.endToEndLatency(
-                endToEnd512x256, fake.make(), readinessGate: ready, observer: noObserver())
+                endToEnd512x256, fake.make(), reps: 5, readinessGate: ready, observer: noObserver())
         }
     }
 
@@ -593,7 +604,7 @@ import Foundation
         let fake = FakeInference()
         await #expect(throws: RuntimeError.cancelled) {
             try await LlamaExecute.prefillThroughput(
-                prefill512, fake.make(), readinessGate: { throw RuntimeError.cancelled }, observer: noObserver())
+                prefill512, fake.make(), reps: 5, readinessGate: { throw RuntimeError.cancelled }, observer: noObserver())
         }
         // The warm-up is ungated; the gate fires before the first measured rep.
         #expect(fake.prefillCount == 1)
@@ -603,7 +614,7 @@ import Foundation
         let fake = FakeInference()
         await #expect(throws: RuntimeError.readiness("hot")) {
             try await LlamaExecute.prefillThroughput(
-                prefill512, fake.make(), readinessGate: { throw RuntimeError.readiness("hot") }, observer: noObserver())
+                prefill512, fake.make(), reps: 5, readinessGate: { throw RuntimeError.readiness("hot") }, observer: noObserver())
         }
     }
 
@@ -638,7 +649,7 @@ import Foundation
             chatCompletion: { _, _, _, _, _ in EvalGeneration(text: "", stopReason: .unknown, stopDetail: nil, completionTokens: nil) })
         await #expect(throws: RuntimeError.self) {
             try await LlamaExecute.prefillThroughput(
-                prefill512, inf, readinessGate: ready, observer: noObserver())
+                prefill512, inf, reps: 5, readinessGate: ready, observer: noObserver())
         }
     }
 
@@ -651,7 +662,7 @@ import Foundation
             chatCompletion: { _, _, _, _, _ in EvalGeneration(text: "", stopReason: .unknown, stopDetail: nil, completionTokens: nil) })
         await #expect(throws: RuntimeError.self) {
             try await LlamaExecute.prefillThroughput(
-                prefill512, inf, readinessGate: ready, observer: noObserver())
+                prefill512, inf, reps: 5, readinessGate: ready, observer: noObserver())
         }
     }
 }

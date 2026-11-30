@@ -1,0 +1,28 @@
+{
+  "benchmark": "eval_math_500_2026.06.1",
+  "benchmark_flags": null,
+  "model": {
+    "org": "LiquidAI",
+    "path": "LFM2.5-350M-Q4_0.gguf",
+    "repo_name": "LFM2.5-350M-GGUF",
+    "source": "huggingface",
+    "type": "gguf_text"
+  },
+  "model_flags": {
+    "benchmark_type": "eval",
+    "enable_thinking": false,
+    "model_type": "gguf_text"
+  },
+  "runtime": {
+    "flavor": "android-arm64-v8",
+    "repository_url": "github.com/ggml-org/llama.cpp",
+    "repository_version": "b10216",
+    "type": "llamacpp_apk_pipette"
+  },
+  "runtime_flags": {
+    "benchmark_type": "eval",
+    "ctx_size": 4096,
+    "model_type": "gguf_text",
+    "runtime_type": "llamacpp_apk_pipette"
+  }
+}

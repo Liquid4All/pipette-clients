@@ -1,29 +1,63 @@
 package ai.liquid.pipette
 
-import org.json.JSONObject
+import ai.liquid.pipette.plantypes.BenchmarkFlagRef
+import ai.liquid.pipette.plantypes.BenchmarkFlags
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.GgufText as PlanGgufText
+import ai.liquid.pipette.plantypes.GgufTextSource
+import ai.liquid.pipette.plantypes.GgufVision as PlanGgufVision
+import ai.liquid.pipette.plantypes.GgufVisionSource
+import ai.liquid.pipette.plantypes.HfOrg as PlanHfOrg
+import ai.liquid.pipette.plantypes.HfRepo as PlanHfRepo
+import ai.liquid.pipette.plantypes.HfRepoName as PlanHfRepoName
+import ai.liquid.pipette.plantypes.HfRevision as PlanHfRevision
+import ai.liquid.pipette.plantypes.LlamacppApkPipette
+import ai.liquid.pipette.plantypes.LlamacppApkPipetteFlavor
+import ai.liquid.pipette.plantypes.LlamacppLoadMode as PlanLoadMode
+import ai.liquid.pipette.plantypes.Model as PlanModel
+import ai.liquid.pipette.plantypes.ModelType
+import ai.liquid.pipette.plantypes.NonEmptyString
+import ai.liquid.pipette.plantypes.PlanJson
+import ai.liquid.pipette.plantypes.PositiveSeconds
+import ai.liquid.pipette.plantypes.ReadinessOverrides
+import ai.liquid.pipette.plantypes.RepoSubpath
+import ai.liquid.pipette.plantypes.RepositoryUrl
+import ai.liquid.pipette.plantypes.Runtime
+import ai.liquid.pipette.plantypes.RuntimeFlagRef as PlanRuntimeFlagRef
+import ai.liquid.pipette.plantypes.RuntimeType
+import ai.liquid.pipette.plantypes.SourceRepository
+import ai.liquid.pipette.plantypes.canonicalJson
+import ai.liquid.pipette.plantypes.submissionValue
 
 /**
- * Serializes the `model_descriptor` / `runtime_descriptor` / `runtime_flags` / `benchmark_flags` submission specs: the full, lossless typed spec for
+ * Builds the `model_descriptor` / `runtime_descriptor` / `runtime_flags` / `benchmark_flags` submission strings: the full, lossless typed spec for
  * the model and runtime that produced a run, plus the harness configuration it ran under.
  *
- * `model_descriptor` / `runtime_descriptor` travel on the wire as opaque JSON **strings** (not nested objects). The management server never
- * interprets the schema — it only canonicalizes each string (object keys sorted, whitespace stripped) before storing, and rejects a
- * present-but-invalid descriptor with `400`. Shapes mirror the reshaped `pipette-plan-types::{Model, Runtime}` families (PIP-340) exactly, so a
- * stored descriptor round-trips into the warehouse `model_descriptor` / `runtime_descriptor` columns. This is the Android counterpart to iOS
- * `SubmissionRef.swift`; both clients emit the same canonical (sorted-key, compact) form.
+ * Each is a plan-types mirror value (`plantypes/`) rendered as a canonical JSON **string**, not a nested object. The management server never
+ * interprets the schema; it canonicalizes each string (object keys sorted, whitespace stripped) before storing, and rejects a present-but-invalid
+ * descriptor with `400`. Building them from the mirror means the shapes are the crate's `Model` / `Runtime` / flag refs by construction rather than
+ * by a second hand-written spelling, and rendering through [canonicalJson] (or the mirror's own `submissionValue`, which sorts the same way) keeps
+ * them byte-identical to what iOS and the CLI send for the same values.
+ *
+ * The inputs stay the app's own types (the manifest [Model], the app's [RuntimeFlagRef], [ReadinessPolicy]): those carry app-local behavior (engine
+ * defaults, refused knobs, an unknown load mode kept verbatim) that is no part of the wire, so the conversion happens here, at the edge.
  */
 object SubmissionRef {
-  /**
-   * The llama.cpp build target the Android pipette app runs on — the single member of the plan-types `LlamacppApkPipetteFlavor` enum
-   * (`#[serde(rename_all = "kebab-case")]`), so the wire value is `android-arm64-v8` (the enum variant name kebab-cased, NOT the `arm64-v8a` NDK ABI
-   * spelling — the type family dropped the trailing `a`).
-   */
-  const val ANDROID_FLAVOR = "android-arm64-v8"
+  /** The llama.cpp build target the Android pipette app runs on: the single member of the plan-types `LlamacppApkPipetteFlavor` enum. */
+  val ANDROID_FLAVOR: LlamacppApkPipetteFlavor = LlamacppApkPipetteFlavor.ANDROID_ARM64_V8
 
-  /** The canonical upstream llama.cpp repo, scheme-less per the plan-types `RepositoryUrl` sanitizer — matches iOS `LlamaPins.main.repositoryUrl`. */
+  /** The canonical upstream llama.cpp repo, scheme-less per the plan-types `RepositoryUrl` sanitizer: matches iOS `Runtime.llamaCppRepositoryUrl`. */
   const val LLAMACPP_REPOSITORY_URL = "github.com/ggml-org/llama.cpp"
 
-  /** Recover the Hugging Face coordinate for a legacy cell, or null if the slug or a filename is invalid. */
+  /**
+   * Recover the Hugging Face coordinate for a legacy cell from the run's [modelName] (the HF `org/repo_name` slug), on-disk [modelFilename], and
+   * optional [mmprojFilename] (present means a VL model). Null when the coordinate is incomplete (an imported file with no HF slug, or a
+   * model/projector filename that isn't a valid `*.gguf`), so a source-less legacy cell elides `model_descriptor` rather than sending an invalid
+   * descriptor the server would reject with `400` (mirrors iOS).
+   *
+   * Public rather than an internal step of a descriptor helper because the caller needs the model itself, not just its rendering: `model_descriptor`
+   * and `model_flags` are two fields off one coordinate, and building it twice would let them disagree.
+   */
   fun typedModelOrNull(modelName: String, modelFilename: String, mmprojFilename: String?): Model? {
     val repo = HfRepo.parseSlugOrNull(modelName)
     val filename = GgufFilename.parseOrNull(modelFilename)
@@ -35,147 +69,129 @@ object SubmissionRef {
     }
   }
 
-  /** `model_descriptor` for an already-typed [Model]. Emits the tagged plan-types shape (`type` + `source` sub-tag + the flattened HF coordinate). */
-  fun model(model: Model): String = canonical(modelObject(model))
-
   /**
-   * `runtime_descriptor`: the engine identity as the plan-types `Runtime::LlamacppApkPipette` descriptor — the in-process llama.cpp surface the app
-   * runs. Carries the flattened `SourceRepository` (`repository_url` + `repository_version`, the latter the same lossless string submitted as
-   * `runtime_version`) plus the [ANDROID_FLAVOR] target. Runtime load knobs are NOT part of the descriptor — they ship separately as `runtime_flags`
-   * (see [runtimeFlags]).
+   * The mirror's [PlanModel] for an app [Model]: a HuggingFace-sourced `gguf_text` or `gguf_vision`. Identity only, as the crate's `Model` is, so the
+   * app model's flags do not travel here (they are [modelFlagsOrNull]'s), and neither does the auth requirement.
+   *
+   * Cannot fail for a model [typedModelOrNull] built: the app's `GgufFilename` rule is a single segment of the characters a `RepoSubpath` takes, and
+   * the org and repo-name rules are the crate's on both sides.
    */
-  fun runtime(version: String): String =
-    canonical(
-      JSONObject()
-        .put("type", "llamacpp_apk_pipette")
-        .put("repository_url", LLAMACPP_REPOSITORY_URL)
-        .put("repository_version", version)
-        .put("flavor", ANDROID_FLAVOR)
-    )
+  fun planModel(model: Model): PlanModel =
+    when (model) {
+      is Model.GgufText -> PlanGgufText(GgufTextSource.HuggingFace(planRepo(model.model.repo), RepoSubpath.of(model.model.filename.value)))
+      is Model.GgufVision ->
+        PlanGgufVision(
+          GgufVisionSource.HuggingFace(
+            repo = planRepo(model.model.repo),
+            model = RepoSubpath.of(model.model.filename.value),
+            mmproj = RepoSubpath.of(model.model.mmprojFilename.value),
+          )
+        )
+    }
 
   /**
-   * `runtime_flags`: the llama.cpp load knobs as the cell resolved them, in the flat wire form of `pipette_plan_types::RuntimeFlagRef`. This is what
-   * the payload's `runtime_flags` field is documented to carry: "canonical JSON of the run's RuntimeFlags in its flat wire form ... plan entry plus
-   * whatever the client derived".
-   *
-   * The same form iOS submits (`PayloadBuilder` -> `RuntimeFlags.submissionValue()`), but not the same key set: an Android cell carries
-   * `number_gpu_layers` / `ctx_size` / `n_ubatch` / `load_mode`, where an iOS one also carries `threads` and `swa_full`. That is the engines
-   * differing, not the encoders: this one derives its thread count from the usable compute cores and has no sliding-window override, so plan-types
-   * declares neither knob for `llamacpp_apk_pipette` and a cell authoring one is refused. Key order also differs, which the server settles by
-   * canonicalizing before it stores.
-   *
-   * Resolved rather than authored, and that is the whole point: a knob this engine defaulted (every one of them, for a cell composed in the app) is
-   * indistinguishable in the record from a knob a cell asked for, so a reader can reproduce the run without knowing which client version chose what.
-   * This replaced a `"-ngl <n> -c <ctx>"` summary that named two knobs and silently omitted `n_ubatch` and the load mode.
-   *
-   * Axis keys are absent: they identify the cell, which the payload already names through its descriptors and benchmark id.
+   * `model_descriptor` for an already-typed [Model]: the mirror's tagged shape (`type` + `source` sub-tag + the flattened HF coordinate). A
+   * slug-reconstructed repo carries no `revision`, and the mirror never writes an auth token, so neither appears (matches iOS).
    */
-  fun runtimeFlags(flags: RuntimeFlagRef): String = canonical(flags.toJson())
+  fun model(model: Model): String = canonicalJson(PlanJson.encodeToJsonElement(PlanModel.serializer(), planModel(model)))
 
   /**
-   * `benchmark_flags`: what the *harness* ran under, as opposed to `runtime_flags` (how the engine was loaded). Canonical JSON matching
-   * `pipette_plan_types::BenchmarkFlags::submission_value`, which for a timing cell is a single `readiness` block.
+   * `runtime_descriptor`: the engine identity as the mirror's [LlamacppApkPipette], the in-process llama.cpp surface the app runs. Carries the
+   * flattened `SourceRepository` (`repository_url` + `repository_version`, the latter the same lossless string submitted as `runtime_version`) plus
+   * the [ANDROID_FLAVOR] target. Runtime load knobs are NOT part of the descriptor: they ship separately as `runtime_flags` (see [runtimeFlags]).
+   *
+   * An empty [version] is not a build anyone can name, and the crate's `NonEmptyString` refuses it; every engine reports a non-empty string (a
+   * placeholder such as `native-unavailable` when it has nothing better), so the refusal is not reached.
+   */
+  fun runtime(version: String): String {
+    val runtime: Runtime = LlamacppApkPipette(SourceRepository(RepositoryUrl.of(LLAMACPP_REPOSITORY_URL), NonEmptyString.of(version)), ANDROID_FLAVOR)
+    return canonicalJson(PlanJson.encodeToJsonElement(Runtime.serializer(), runtime))
+  }
+
+  /**
+   * `runtime_flags`: the llama.cpp load knobs as the cell resolved them, the mirror's `RuntimeFlagRef` carrying the knobs [RuntimeFlagRef.resolve]
+   * produced, rendered as the crate's `submission_value` (axes removed, keys sorted). The payload's `runtime_flags` is documented to carry exactly
+   * this: "canonical JSON of the run's RuntimeFlags in its flat wire form ... plan entry plus whatever the client derived".
+   *
+   * The same form iOS submits, but not the same key set: an Android cell carries `number_gpu_layers` / `ctx_size` / `n_ubatch` / `load_mode`, where
+   * an iOS one also carries `threads` and `swa_full`. That is the engines differing, not the encoders: plan-types declares neither knob for
+   * `llamacpp_apk_pipette`, and a cell authoring one is refused before it runs.
+   *
+   * Resolved rather than authored, and that is the whole point: a knob this engine defaulted is indistinguishable in the record from a knob a cell
+   * asked for, so a reader can reproduce the run without knowing which client version chose what.
+   *
+   * Fixed apk/text axes are passed to [planRuntimeFlagsOrNull] and stripped by `submissionValue`, since the payload already names the cell through
+   * its descriptors and benchmark id. Knobs the mirror cannot hold (a negative `number_gpu_layers`, which the UI's signed field allows and llama.cpp
+   * reads as "all", or the refused and unrecognized knobs a cell is failed for before it runs) are rendered from the app's own knob set with the same
+   * [canonicalJson], so the string carries what the engine was given rather than dropping it.
+   */
+  fun runtimeFlags(flags: RuntimeFlagRef): String {
+    val ref = planRuntimeFlagsOrNull(flags) ?: return canonicalJson(jsonElementOf(flags.toJson()))
+    return submissionValue(PlanJson.encodeToJsonElement(PlanRuntimeFlagRef.serializer(), ref))
+  }
+
+  /**
+   * The mirror's flat ref for [flags], or null when a knob does not fit it: a value outside the crate's `u32`, a key plan-types refuses on this
+   * runtime, or a load mode this build could not read.
+   */
+  fun planRuntimeFlagsOrNull(flags: RuntimeFlagRef): PlanRuntimeFlagRef? {
+    val knobs = listOf(flags.numberGpuLayers, flags.ctxSize, flags.nUbatch)
+    val fits = flags.refused.isEmpty() && flags.unknownLoadMode == null && knobs.none { it != null && it < 0 }
+    return if (!fits) {
+      null
+    } else {
+      PlanRuntimeFlagRef(
+        benchmarkType = BenchmarkType.PREFILL_THROUGHPUT,
+        runtimeType = RuntimeType.LLAMACPP_APK_PIPETTE,
+        modelType = ModelType.GGUF_TEXT,
+        numberGpuLayers = flags.numberGpuLayers?.toUInt(),
+        ctxSize = flags.ctxSize?.toUInt(),
+        nUbatch = flags.nUbatch?.toUInt(),
+        loadMode = flags.loadMode?.let { mode -> PlanLoadMode.entries.first { it.wire == mode.wire } },
+      )
+    }
+  }
+
+  /**
+   * `benchmark_flags`: what the *harness* ran under, as opposed to `runtime_flags` (how the engine was loaded). The mirror's `BenchmarkFlagRef`
+   * carrying the resolved [policy] as its `readiness` block on gated cells and the optional [attemptTimeoutSeconds], rendered as the crate's
+   * `submission_value`.
    *
    * Resolved, not authored. Readiness is decided entirely client-side, so this is the only record of it the server ever sees: without it a waived
    * thermal gate is invisible in a result and a reader has to infer the gate state from the very numbers they are trying to interpret.
    *
-   * Returns null for the two cell kinds whose flag variants carry no `readiness` field, matching the partition in `pipette-cli/src/run.rs`
-   * (`resolved_flags`): **eval**, whose variant has no field to hold one, and **max_memory_usage**, which has no variant at all. Android's
-   * between-cell gate does run before both, unlike the CLI's, so the omission means "nothing to report in this schema", not "no wait happened"; the
-   * per-rep thermal telemetry still records the state each rep started at. Note the two are not identical upstream either: an eval cell has a
-   * variant, so the CLI emits whichever of its knobs were authored (`{}` when none were), while max-memory has none and is omitted outright. So only
-   * max-memory is a true match. The divergence is unobservable for now, since `BenchmarkCatalog.SELECTABLE_TYPES` offers no eval cell to run.
+   * Null for a cell kind the mirror has no apk variant for, or when the variant resolves to `{}`: **eval** has no apk variant, and
+   * **max_memory_usage** carries only `attempt_timeout_seconds` (no readiness block), so with no timeout override it resolves empty and is omitted,
+   * matching `resolved_flags` / `reports_nothing` in `pipette-cli/src/run.rs`. Android's between-cell gate does run before both, so the omission
+   * means "nothing to report in this schema", not "no wait happened". The variant is chosen by [benchmarkType] alone, its model axis being the one
+   * that kind runs on here: the axes never reach the string, and keying on the run's model too would drop the field for a pairing the app does not
+   * offer rather than report it.
    *
-   * Caveat worth knowing before extending this: `BenchmarkFlags` now models the four apk timing cells, so `try_from` answers `NoSuchCombination` only
-   * for the two elided here — but this still *emits* hand-built JSON rather than being typed by that schema, so the two can drift without anything
-   * failing. The sweep that would catch it is `benchmark_flags.rs`'s `CELLS` table, which no Kotlin test reads.
+   * [ReadinessPolicy.maxWaitSecs] is never negative (the gate's deadline saturates rather than wraps); a negative one would be a bug upstream and is
+   * refused rather than written as a wrapped `u64`.
    */
-  fun benchmarkFlagsOrNull(benchmarkType: BenchmarkType, policy: ReadinessPolicy): String? {
-    val gates =
-      when (benchmarkType) {
-        BenchmarkType.PREFILL_THROUGHPUT,
-        BenchmarkType.DECODE_THROUGHPUT,
-        BenchmarkType.END_TO_END_LATENCY,
-        BenchmarkType.VL_THROUGHPUT,
-        BenchmarkType.VLM_EVAL -> true
-        BenchmarkType.EVAL,
-        BenchmarkType.MAX_MEMORY_USAGE -> false
+  fun benchmarkFlagsOrNull(benchmarkType: BenchmarkType, policy: ReadinessPolicy, attemptTimeoutSeconds: PositiveSeconds? = null): String? {
+    val axes = BenchmarkFlags.APK_VARIANTS.keys.firstOrNull { it.benchmark == benchmarkType } ?: return null
+    require(policy.maxWaitSecs >= 0) { "negative readiness deadline: ${policy.maxWaitSecs}" }
+    val readiness =
+      if (benchmarkType == BenchmarkType.MAX_MEMORY_USAGE) {
+        null
+      } else {
+        ReadinessOverrides(maxWaitSecs = policy.maxWaitSecs.toULong(), skipThermal = policy.skipThermal)
       }
-    if (!gates) return null
-    val readiness = JSONObject().put("max_wait_secs", policy.maxWaitSecs).put("skip_thermal", policy.skipThermal)
-    return canonical(JSONObject().put("readiness", readiness))
+    return BenchmarkFlagRef(
+        benchmarkType = axes.benchmark,
+        runtimeType = axes.runtime,
+        modelType = axes.model,
+        attemptTimeoutSeconds = attemptTimeoutSeconds,
+        readiness = readiness,
+      )
+      .resolve()
+      .submissionValue()
+      .takeIf { it != "{}" }
   }
 
-  private fun modelObject(model: Model): JSONObject {
-    val obj = JSONObject()
-    when (model) {
-      is Model.GgufText -> {
-        obj.put("type", "gguf_text")
-        obj.put("source", "huggingface")
-        putRepo(obj, model.model.repo)
-        obj.put("path", model.model.filename.value)
-      }
-      is Model.GgufVision -> {
-        obj.put("type", "gguf_vision")
-        obj.put("source", "huggingface")
-        putRepo(obj, model.model.repo)
-        obj.put("model", model.model.filename.value)
-        obj.put("mmproj", model.model.mmprojFilename.value)
-      }
-    }
-    return obj
-  }
-
-  /**
-   * The flattened plan-types `HfRepo`: `org` + `repo_name`, and `revision` when the repo pins one. Plan-types skips an absent `revision`, so an
-   * unpinned repo emits no key. Android and iOS omit `auth_token`.
-   */
-  private fun putRepo(obj: JSONObject, repo: HfRepo) {
-    obj.put("org", repo.org.value)
-    obj.put("repo_name", repo.repoName.value)
-    repo.revision?.let { obj.put("revision", it.value) }
-  }
-
-  /**
-   * Canonical JSON: object keys sorted, compact (no whitespace). The server canonicalizes anyway, but emitting the canonical form here keeps the
-   * stored value byte-identical to what we send, makes the encoding deterministic for tests, and matches iOS's `.sortedKeys` output. `org.json`'s own
-   * key ordering is unspecified on the JVM test classpath, so this cannot rely on `JSONObject.toString()`.
-   */
-  private fun canonical(value: Any?): String =
-    when (value) {
-      is JSONObject ->
-        value.keys().asSequence().sorted().joinToString(separator = ",", prefix = "{", postfix = "}") { key ->
-          "${quoteJson(key)}:${canonical(value.get(key))}"
-        }
-      is String -> quoteJson(value)
-      is Boolean,
-      is Int,
-      is Long,
-      is Double -> value.toString()
-      else -> quoteJson(value.toString())
-    }
-
-  /**
-   * RFC 8259 JSON string quoting: escapes `"`, `\`, and control chars — but NOT `/`. Android's framework `org.json` (and thus Robolectric) escapes
-   * `/` → `\/`, while the JVM `org.json`, Swift's `JSONEncoder`, and the plan-types serde emit a bare `/`; using our own escaper keeps the on-device
-   * `repository_url` (`github.com/ggml-org/llama.cpp`) byte-identical to iOS and to the JVM unit-test output instead of drifting per-runtime.
-   */
-  private fun quoteJson(value: String): String {
-    val sb = StringBuilder(value.length + 2)
-    sb.append('"')
-    for (c in value) {
-      when (c) {
-        '"' -> sb.append("\\\"")
-        '\\' -> sb.append("\\\\")
-        '\n' -> sb.append("\\n")
-        '\r' -> sb.append("\\r")
-        '\t' -> sb.append("\\t")
-        '\b' -> sb.append("\\b")
-        '\u000C' -> sb.append("\\f")
-        else -> if (c < '\u0020') sb.append("\\u%04x".format(c.code)) else sb.append(c)
-      }
-    }
-    sb.append('"')
-    return sb.toString()
-  }
+  /** The flattened plan-types `HfRepo`: `org` + `repo_name`, plus `revision` when the repo pins one (absent `revision` emits no key). */
+  private fun planRepo(repo: HfRepo): PlanHfRepo =
+    PlanHfRepo(PlanHfOrg.of(repo.org.value), PlanHfRepoName.of(repo.repoName.value), revision = repo.revision?.let { PlanHfRevision.of(it.value) })
 }

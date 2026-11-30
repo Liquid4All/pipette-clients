@@ -1233,6 +1233,47 @@ esac
 - A worker reads the file at its start, so a new hook applies from its next
   restart.
 
+#### Emptying the NPU's buffer pool
+
+`pipette empty-dma-heap-pool` (Linux and Android) is a step for such a hook, on
+a phone with no root to drop the pool. On the Galaxy S26 Ultra an NPU job
+leaves gigabytes in the pool of the kernel's DMA-BUF system heap (`DmaHeapPool`
+in `/proc/meminfo`). The kernel counts them as available, but the next model
+load swaps before the kernel takes them back.
+
+```toml
+[hooks]
+before_cell_script = '''
+/data/local/tmp/pipette/pipette empty-dma-heap-pool
+'''
+```
+
+The command asks `/dev/dma_heap/system`, from a child process, for one buffer
+larger than the pool, and kills the child once the pool reads 64 MiB or less,
+or free memory is down to 150 MiB. The pages of a request that was cut off
+become free memory; a buffer freed normally goes back to the pool. Filling
+memory until the kernel shrinks the pool also empties it, but the kernel drops
+the page cache and fills the swap first, and Android kills apps meanwhile.
+
+The heap takes the pool's 2 MiB pages first, then free 2 MiB blocks, and only
+then the pool's 4 KiB pages. So where the pool holds 4 KiB pages, free memory
+dips by gigabytes for about 0.1 s before the pool empties, and a request that
+reaches the 150 MiB floor first leaves them.
+
+On two S26 Ultras, 31 runs on pools of 1.1 to 5.6 GiB (after an NPU load, made
+of 4 KiB pages, with the page cache full, with 0.4 GiB free) left 64 MiB or
+less 30 times and 163 MiB once, in 0.06 to 0.20 s, with no swap used and no app
+killed. Free memory was lowest at 228 MiB. A decode cell on the CPU right after
+an NPU load recorded 2.1 GiB of swap without the hook and none with it.
+
+- It needs no root, no workspace and no server.
+- It does nothing when the pool holds 256 MiB or less, which includes the time
+  an NPU process is running: the pool fills when that process exits.
+- A driver that just exited is still returning buffers, so the first request
+  can leave the pool half full. The command then makes a second request a
+  second later, and exits non-zero when the pool still holds more than 256 MiB.
+- Its last log line has `DmaHeapPool` before and after.
+
 #### What a result records about the configuration
 
 A run under an entry submits that entry in `client_configuration`, canonical

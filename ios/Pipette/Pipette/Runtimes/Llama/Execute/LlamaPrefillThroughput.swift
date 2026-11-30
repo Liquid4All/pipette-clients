@@ -7,6 +7,7 @@ nonisolated extension LlamaExecute {
     static func prefillThroughput(
         _ benchmark: PrefillThroughputBenchmark,
         _ inf: Inference,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -14,7 +15,7 @@ nonisolated extension LlamaExecute {
                                     addSpecial: true)
         // Metal compiles pipelines per shape, so the warm-up runs the cell's own.
         return try await BenchmarkMeasurement.prefill(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .once, ctx: inf
         ) { inf in
             inf.resetContext()

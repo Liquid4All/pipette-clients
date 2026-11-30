@@ -1,5 +1,7 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.PositiveSeconds
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -273,9 +275,21 @@ class SubmissionRefTest {
   @Test
   fun benchmarkFlagsAreElidedForCellsTheSchemaModelsNoReadinessFor() {
     val policy = ReadinessPolicy(maxWaitSecs = 180L, skipThermal = false)
-    // max_memory_usage has no flag variant at all, and eval's variant has no readiness field. Android's between-cell gate does run before both,
-    // unlike the CLI's, so the omission means "nothing to report in this schema" rather than "no wait happened".
+    // max_memory_usage carries only attempt_timeout_seconds (no readiness field), so with no timeout override it resolves empty and is omitted,
+    // and eval has no apk variant. Android's between-cell gate does run before both, unlike the CLI's, so the omission means "nothing to report in
+    // this schema" rather than "no wait happened".
     assertNull(SubmissionRef.benchmarkFlagsOrNull(BenchmarkType.MAX_MEMORY_USAGE, policy))
     assertNull(SubmissionRef.benchmarkFlagsOrNull(BenchmarkType.EVAL, policy))
+  }
+
+  @Test
+  fun benchmarkFlagsCarryAttemptTimeoutSecondsWhenSet() {
+    val policy = ReadinessPolicy(maxWaitSecs = 180L, skipThermal = false)
+    val timeout = PositiveSeconds.of(600uL)
+    assertEquals(
+      """{"attempt_timeout_seconds":600,"readiness":{"max_wait_secs":180,"skip_thermal":false}}""",
+      SubmissionRef.benchmarkFlagsOrNull(BenchmarkType.PREFILL_THROUGHPUT, policy, timeout),
+    )
+    assertEquals("""{"attempt_timeout_seconds":600}""", SubmissionRef.benchmarkFlagsOrNull(BenchmarkType.MAX_MEMORY_USAGE, policy, timeout))
   }
 }

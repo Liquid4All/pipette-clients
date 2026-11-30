@@ -110,18 +110,20 @@ nonisolated enum AFMRuntime {
                 checkpoint: try runContext.evalCompletions.open(request),
                 isCancelled: isCancelled, progress: progress)
         case let .decodeThroughput(benchmark):
-            resultData = try await decodeThroughput(benchmark, readinessGate: readinessGate,
-                                                    observer: observer)
+            resultData = try await decodeThroughput(
+                benchmark, reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
+                readinessGate: readinessGate, observer: observer)
         case let .endToEndLatency(benchmark):
-            resultData = try await endToEndLatency(benchmark, readinessGate: readinessGate,
-                                                   observer: observer)
+            resultData = try await endToEndLatency(
+                benchmark, reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
+                readinessGate: readinessGate, observer: observer)
         }
         return RunResponse(resultData: resultData, runtimeOutput: RuntimeOutput())
     }
 
     // MARK: - decode_throughput
 
-    private static func decodeThroughput(_ benchmark: DecodeThroughputBenchmark,
+    private static func decodeThroughput(_ benchmark: DecodeThroughputBenchmark, reps: Int,
                                          readinessGate: ReadinessGate,
                                          observer: MeasurementObserver) async throws -> BenchmarkResultData {
         // Up front: the reading would refuse it only after the prompt sizing and the warm-up.
@@ -139,7 +141,7 @@ nonisolated enum AFMRuntime {
         // attempt opens a fresh session.
         _ = try await timeStream(prompt: prompt, maxTokens: 1, wrapper: wrapper, label: "decode warmup")
         return try await BenchmarkMeasurement.decode(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .inline, ctx: ()
         ) { _ in
             let run = try await timeStream(prompt: prompt, maxTokens: cap, wrapper: wrapper,
@@ -155,7 +157,7 @@ nonisolated enum AFMRuntime {
 
     // MARK: - end_to_end_latency
 
-    private static func endToEndLatency(_ benchmark: EndToEndLatencyBenchmark,
+    private static func endToEndLatency(_ benchmark: EndToEndLatencyBenchmark, reps: Int,
                                         readinessGate: ReadinessGate,
                                         observer: MeasurementObserver) async throws -> BenchmarkResultData {
         let prefillTokens = Int(benchmark.parameterPrefillTokens.value)
@@ -164,7 +166,7 @@ nonisolated enum AFMRuntime {
         log("e2e: prompt \(tokens) content tokens (target \(prefillTokens)); decode cap \(cap)")
         _ = try await timeStream(prompt: prompt, maxTokens: 1, wrapper: wrapper, label: "e2e warmup")
         return try await BenchmarkMeasurement.endToEnd(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .inline, ctx: ()
         ) { _ in
             let run = try await timeStream(prompt: prompt, maxTokens: cap, wrapper: wrapper,

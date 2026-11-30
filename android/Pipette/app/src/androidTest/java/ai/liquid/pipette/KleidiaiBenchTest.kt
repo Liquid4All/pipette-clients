@@ -53,12 +53,12 @@ class KleidiaiBenchTest {
       // it is empty and `byId` returns null. `resolve` falls back to parsing the
       // id structurally, which keeps this test self-contained.
       val benchmark = requireNotNull(BenchmarkCatalog.resolve(benchId)) { "unresolvable benchmark id '$benchId'" }
-      val contextSize = BenchmarkContextSize.perCell(benchmark.benchmarkType, benchmark.rawJson)
+      val contextSize = BenchmarkContextSize.perCell(benchmark.definition)
       val engine = EngineActor()
       val result =
         try {
           engine.runFreshSync(
-            benchmarkJson = benchmark.rawJson.toString(),
+            benchmarkJson = benchmark.sourceJson,
             modelPath = model.absolutePath,
             nGpuLayers = 99,
             contextSize = contextSize,

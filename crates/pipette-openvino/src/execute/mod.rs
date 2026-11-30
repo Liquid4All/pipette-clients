@@ -51,6 +51,7 @@ pub fn run(
             measurement::require_one_in_flight(&req.benchmark, ONE_AT_A_TIME)?;
             prefill_throughput::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOpenvinoPython::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -65,6 +66,7 @@ pub fn run(
             measurement::require_one_in_flight(&req.benchmark, ONE_AT_A_TIME)?;
             decode_throughput::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOpenvinoPython::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -79,6 +81,7 @@ pub fn run(
             measurement::require_one_in_flight(&req.benchmark, ONE_AT_A_TIME)?;
             end_to_end_latency::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOpenvinoPython::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -101,6 +104,7 @@ pub fn run(
         ),
         BenchmarkDefinition::VlThroughput(benchmark) => vl_throughput::run(
             benchmark,
+            req.reps,
             resolve_runtime_flags(req)?.try_into()?,
             &ResolvedOpenvinoPython::try_from(&req.runtime.bound)?,
             &ResolvedOpenvinoVlModel::try_from(&req.model.bound)?,
@@ -184,6 +188,7 @@ mod tests {
         );
         flags.device = Some(OpenvinoDevice::Cpu);
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(Model::Openvino(Openvino {
                 source: ModelSource::AbsoluteDir {

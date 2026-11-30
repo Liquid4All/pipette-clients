@@ -1024,6 +1024,7 @@ fn build_benchmark_flags(
             attempt_timeout_seconds: attempt_timeout_seconds
                 .map(PositiveSeconds::try_new)
                 .transpose()?,
+            repetitions: None,
             _bench_timeout_obsolete: None,
             _doomloop_obsolete: None,
             readiness,
@@ -1236,7 +1237,9 @@ fn run_summary_lines(
                 lines.push(format!("batch_ms_stddev: {stddev:.3}"));
             }
         }
-        BenchmarkResultData::Session { session_duration } => {
+        BenchmarkResultData::Session {
+            session_duration, ..
+        } => {
             lines.push(format!("session_duration: {session_duration}"));
         }
         // Derived for the terminal only; the server derives the row's metrics
@@ -1462,9 +1465,9 @@ mod tests {
         Ok(())
     }
 
-    /// Drive a ref pair to the point where its runtime install would run, and
-    /// assert it got there, past the on-device bail in `prepare`.
-    fn assert_reaches_runtime_install(label: &str, argv: &[&str]) -> anyhow::Result<()> {
+    /// Run `argv` in a seeded workspace against [`stubbed_artifacts`] and return
+    /// the error it must end in, whichever stage stops it.
+    fn run_error(label: &str, argv: &[&str]) -> anyhow::Result<String> {
         let tw = seeded_workspace(label)?;
         let args = parse(argv)?;
         let (spec, benchmark) = args.into_client_run_spec(&tw.ws)?;
@@ -1480,8 +1483,19 @@ mod tests {
             &ExternalPrograms::at_missing_paths(),
         )
         .err()
-        .ok_or_else(|| anyhow::anyhow!("{label}: run should fail installing the runtime"))?;
-        let msg = format!("{err:#}");
+        .ok_or_else(|| anyhow::anyhow!("{label}: run should fail"))?;
+        Ok(format!("{err:#}"))
+    }
+
+    /// Drive a ref pair to the point where its runtime install would run, and
+    /// assert it got there: it cleared admission in `prepare` rather than
+    /// reaching an engine.
+    ///
+    /// Off Android: there every runtime with an install arm to reach is refused
+    /// at admission first, so no test reaches one.
+    #[cfg(not(target_os = "android"))]
+    fn assert_reaches_runtime_install(label: &str, argv: &[&str]) -> anyhow::Result<()> {
+        let msg = run_error(label, argv)?;
         anyhow::ensure!(
             msg.contains("ensuring runtime"),
             "{label}: expected a runtime-install failure, got: {msg}"
@@ -1489,6 +1503,31 @@ mod tests {
         Ok(())
     }
 
+    /// The vLLM ref pair the torch-oai dispatch tests run.
+    fn torch_oai_argv() -> anyhow::Result<[String; 6]> {
+        let model = Model::Torch(pipette_plan_types::Torch {
+            source: pipette_plan_types::ModelSource::AbsoluteDir {
+                dir: pipette_plan_types::AbsolutePath::try_new("/models/torch-local".to_string())?,
+            },
+        });
+        let runtime = Runtime::DockerVllm(pipette_plan_types::DockerVllm {
+            image_name: pipette_plan_types::NonEmptyString::try_new(
+                "vllm/vllm-openai".to_string(),
+            )?,
+            image_tag: pipette_plan_types::NonEmptyString::try_new("v0.21.0".to_string())?,
+            flavor: pipette_plan_types::VllmFlavor::Cpu,
+        });
+        Ok([
+            "--benchmark".to_owned(),
+            "local/eval_smoke".to_owned(),
+            "--model".to_owned(),
+            serde_json::to_string(&model)?,
+            "--runtime".to_owned(),
+            serde_json::to_string(&runtime)?,
+        ])
+    }
+
+    /// A fresh workspace seeded with the full standard local benchmark catalog.
     fn seeded_workspace(label: &str) -> anyhow::Result<TempWorkspace> {
         let tw = TempWorkspace::new(&format!("bench-{label}"))?;
         seed_standard_local(&tw.ws.benchmarks(), BenchmarkType::ALL)?;
@@ -3216,6 +3255,7 @@ runtime_flags = [{ benchmark_type = "prefill_throughput", runtime_type = "llamac
         });
         let ws = tw.as_shard("0/2")?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::AppleFoundation(Default::default())),
             model: DeclaredBound::already_bound(Model::AppleFoundationText),
             runtime_flags: None,
@@ -3295,32 +3335,28 @@ runtime_flags = [{ benchmark_type = "prefill_throughput", runtime_type = "llamac
 
     /// A vLLM ref pair clears the on-device bail and reaches artifact ensure,
     /// where it stops. [`stubbed_artifacts`] keeps it from a real
-    /// `docker pull vllm/vllm-openai:v0.21.0`.
+    /// `docker pull vllm/vllm-openai:v0.21.0`. Off Android only: a phone
+    /// refuses the cell first (the test below).
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn torch_oai_reaches_runtime_install() -> anyhow::Result<()> {
-        let model = Model::Torch(pipette_plan_types::Torch {
-            source: pipette_plan_types::ModelSource::AbsoluteDir {
-                dir: pipette_plan_types::AbsolutePath::try_new("/models/torch-local".to_string())?,
-            },
-        });
-        let runtime = Runtime::DockerVllm(pipette_plan_types::DockerVllm {
-            image_name: pipette_plan_types::NonEmptyString::try_new(
-                "vllm/vllm-openai".to_string(),
-            )?,
-            image_tag: pipette_plan_types::NonEmptyString::try_new("v0.21.0".to_string())?,
-            flavor: pipette_plan_types::VllmFlavor::Cpu,
-        });
-        assert_reaches_runtime_install(
-            "torch-dispatch",
-            &[
-                "--benchmark",
-                "local/eval_smoke",
-                "--model",
-                &serde_json::to_string(&model)?,
-                "--runtime",
-                &serde_json::to_string(&runtime)?,
-            ],
-        )
+        let argv = torch_oai_argv()?;
+        assert_reaches_runtime_install("torch-dispatch", &argv.each_ref().map(String::as_str))
+    }
+
+    /// On a phone the same pair stops at admission, before the ensure the
+    /// desktop test above reaches: there is no `docker` to pull with, so the
+    /// image is never asked for.
+    #[cfg(target_os = "android")]
+    #[test]
+    fn torch_oai_is_refused_on_android_before_runtime_install() -> anyhow::Result<()> {
+        let argv = torch_oai_argv()?;
+        let msg = run_error("torch-android", &argv.each_ref().map(String::as_str))?;
+        anyhow::ensure!(
+            msg.contains("does not run on android") && !msg.contains("ensuring runtime"),
+            "expected an admission refusal before install, got: {msg}"
+        );
+        Ok(())
     }
 
     /// An absent benchmark fails in `into_client_run_spec`, before any download

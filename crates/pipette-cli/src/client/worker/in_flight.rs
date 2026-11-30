@@ -499,14 +499,20 @@ mod tests {
         let store = MarkerStore::new(dir.path());
         let stop = Arc::new(AtomicBool::new(false));
         let marker = InFlight::new("job-abc", Some("boot-old".into()));
-        let _run = InFlightRun::start(store.clone(), &marker, &stop)?;
+        let run = InFlightRun::start(store.clone(), &marker, &stop)?;
         assert!(store.read()?.is_some());
         stop.store(true, Ordering::SeqCst);
+        // On Windows, opening the file while the heartbeat deletes it fails with access denied.
+        let heartbeat = run.heartbeat.as_ref().context("the run has no heartbeat")?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while store.read()?.is_some() {
-            anyhow::ensure!(Instant::now() < deadline, "a stop request left the marker");
+        while !heartbeat.thread.is_finished() {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "the heartbeat ignored the stop request"
+            );
             thread::sleep(Duration::from_millis(5));
         }
+        assert_eq!(store.read()?, None, "a stop request left the marker");
         Ok(())
     }
 

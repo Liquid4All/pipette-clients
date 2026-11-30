@@ -8,6 +8,7 @@ nonisolated extension OnnxGenaiExecute {
     static func decodeThroughput(
         _ benchmark: DecodeThroughputBenchmark,
         model: ResolvedOnnxGenaiModel,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -17,7 +18,7 @@ nonisolated extension OnnxGenaiExecute {
             let ids = try await OnnxGenaiRuntime.promptIds(
                 targetTokens: Int(benchmark.parameterPrefillTokens.value), tokenizer: loaded.tokenizer)
             return try await BenchmarkMeasurement.decode(
-                benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+                benchmark, reps: reps, readinessGate: readinessGate,
                 observer: observer, warmup: .once, ctx: loaded
             ) { loaded in
                 let timing = try OnnxGenaiRuntime.generate(loaded, promptIds: ids,

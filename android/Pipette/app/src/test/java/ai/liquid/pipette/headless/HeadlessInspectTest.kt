@@ -1,7 +1,5 @@
 package ai.liquid.pipette.headless
 
-import ai.liquid.pipette.BenchmarkDefinition
-import ai.liquid.pipette.BenchmarkId
 import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.IdentityBundle
 import ai.liquid.pipette.JobManifest
@@ -10,8 +8,10 @@ import ai.liquid.pipette.ManagementClient
 import ai.liquid.pipette.ModelFile
 import ai.liquid.pipette.PrivateKeyHex
 import ai.liquid.pipette.RegistrationData
+import ai.liquid.pipette.fakes.CatalogBenchmarks
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,8 +31,8 @@ class HeadlessInspectTest {
    * That catalog is process-global and empty until a sync populates it, so on the JVM it is always empty: a test written against it would assert
    * nothing while appearing to cover the listing. The device run is what confirms the catalog is loaded in the activity's process.
    */
-  private val prefill = BenchmarkDefinition.PrefillThroughput(BenchmarkId.parse("prefill_throughput_100"), prefillTokens = 100)
-  private val decode = BenchmarkDefinition.DecodeThroughput(BenchmarkId.parse("decode_throughput_512_100"), prefillTokens = 512, decodeTokens = 100)
+  private val prefill = CatalogBenchmarks.prefill("prefill_throughput_100", prefill = 100)
+  private val decode = CatalogBenchmarks.decode("decode_throughput_512_100", prefill = 512, decode = 100)
   private val catalog = listOf(prefill, decode)
 
   @Suppress("LongParameterList") // one optional per field a verb can report; the alternative is a fixture per verb
@@ -45,7 +45,7 @@ class HeadlessInspectTest {
     results: List<HeadlessInspect.Result> = emptyList(),
     registration: RegistrationData? = null,
     privateKeyHex: PrivateKeyHex? = null,
-    hfToken: String? = null,
+    hfToken: ai.liquid.pipette.HfToken? = null,
     profile: ManagementClient.ClientProfile? = null,
     profileFailure: String? = null,
   ) =
@@ -71,8 +71,16 @@ class HeadlessInspectTest {
     )
 
   /** An identity both halves of which are present, which is the state every auth verb answers from. */
-  private fun identity(hfToken: String? = null) =
+  private fun identity(hfToken: ai.liquid.pipette.HfToken? = null) =
     facts(registration = HeadlessTestFixtures.registration(), privateKeyHex = HeadlessTestFixtures.privateKeyHex(), hfToken = hfToken)
+
+  /** The gathered facts never print the token they carry for export. */
+  @Test
+  fun factsDoNotPrintTheirToken() {
+    val rendered = identity(hfToken = ai.liquid.pipette.HfToken("hf_secret_sentinel")).toString()
+
+    assertFalse(rendered, rendered.contains("hf_secret_sentinel"))
+  }
 
   private fun clientProfile(tags: List<String> = listOf("lab", "pixel"), capabilities: List<String> = listOf("runtime:llama_cpp")) =
     ManagementClient.ClientProfile(
@@ -422,7 +430,7 @@ class HeadlessInspectTest {
     val line = report(HeadlessVerb.AUTH_WHOAMI, facts = identity())!!.single()
 
     val publicKey = IdentityBundle.publicKeyHexOf(HeadlessTestFixtures.privateKeyHex())
-    assertEquals("auth-whoami client_id=ev1_a3f8c2d1 public_key=$publicKey", line)
+    assertEquals("auth-whoami client_id=\"ev1_a3f8c2d1\" public_key=$publicKey", line)
     assertEquals("a public key is 32 bytes of hex", 64, publicKey!!.length)
     assertTrue("the private key must not appear", !line.contains(HeadlessTestFixtures.privateKeyHex().value))
   }
@@ -466,13 +474,13 @@ class HeadlessInspectTest {
    */
   @Test
   fun `auth-export prints the summary first and the bundle alone second`() {
-    val lines = report(HeadlessVerb.AUTH_EXPORT, facts = identity(hfToken = "hf_user"))!!
+    val lines = report(HeadlessVerb.AUTH_EXPORT, facts = identity(hfToken = ai.liquid.pipette.HfToken("hf_user")))!!
 
     val publicKey = IdentityBundle.publicKeyHexOf(HeadlessTestFixtures.privateKeyHex())
     val token = lines.last().removePrefix("auth-export bundle=")
     assertEquals(2, lines.size)
     assertEquals(
-      "auth-export client_id=ev1_a3f8c2d1 server_url=https://pipette.liquid.ai public_key=$publicKey " +
+      "auth-export client_id=\"ev1_a3f8c2d1\" server_url=\"https://pipette.liquid.ai\" public_key=$publicKey " +
         "device_labels=no settings=no hf_tokens=1 bytes=${token.length}",
       lines.first(),
     )
@@ -483,7 +491,7 @@ class HeadlessInspectTest {
   /** The token the export prints is the one an import reads, which is the property the two verbs are only useful in pairs for. */
   @Test
   fun `the exported token decodes back to this device's identity`() {
-    val lines = report(HeadlessVerb.AUTH_EXPORT, facts = identity(hfToken = "hf_user"))!!
+    val lines = report(HeadlessVerb.AUTH_EXPORT, facts = identity(hfToken = ai.liquid.pipette.HfToken("hf_user")))!!
 
     val decoded = IdentityBundle.validated(lines.last().removePrefix("auth-export bundle="))
     assertTrue("expected a bundle, got $decoded", decoded is IdentityBundle.Result.Ok)

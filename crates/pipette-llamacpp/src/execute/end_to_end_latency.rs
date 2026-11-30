@@ -40,6 +40,7 @@ use crate::server::{self, LoggingMarker, ServerCommandBuilder};
 )]
 pub fn run(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: EndToEndLatencyLlamacppCliStockToolsGgufText,
     benchmark_flags: &BenchmarkFlagRef,
     program: &ResolvedLlamaServer,
@@ -100,7 +101,7 @@ pub fn run(
         // false`, and so puts a prompt on every slot before rep 1.
         measurement::end_to_end(
             benchmark,
-            NonZeroUsize::try_from(measurement::REPS)?,
+            reps,
             readiness_gate,
             observer,
             MeasurementWarmup::Once,

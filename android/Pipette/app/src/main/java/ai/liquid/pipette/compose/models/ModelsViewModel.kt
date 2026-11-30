@@ -214,6 +214,7 @@ class ModelsViewModel(app: Application, shell: ShellViewModel) : ScreenViewModel
       ModelsIntent.OpenAddModels -> {
         addModelsOpen = true
         publish()
+        shell.refreshModelListAsync()
       }
       ModelsIntent.CloseAddModels -> {
         selectedAddKeys.clear()

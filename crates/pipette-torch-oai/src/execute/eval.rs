@@ -1189,6 +1189,7 @@ mod tests {
         let runtime = Runtime::AppleFoundation(Default::default());
         let model = Model::AppleFoundationText;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: None,

@@ -12,7 +12,9 @@
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-use pipette_plan_types::{BatchSize, BenchmarkDefinition, PositiveSeconds, RunRequest};
+use pipette_plan_types::{
+    BatchSize, BenchmarkDefinition, DEFAULT_REPS, PositiveSeconds, RunRequest,
+};
 
 use crate::readiness::ReadinessGate;
 
@@ -63,10 +65,6 @@ pub use self::{
         vl_throughput,
     },
 };
-
-/// Repetitions every timing cell measures. Shared, because cells that ran
-/// different counts would not be comparable.
-pub const REPS: usize = 5;
 
 /// The rep hooks are called around each measured rep, in field order; for spec
 /// decode the rep is the whole traversal. An `Err` from either abandons the
@@ -336,7 +334,7 @@ impl<T> Rep<T> {
     }
 }
 
-/// Run [`REPS`] repetitions of one cell, in a fixed order:
+/// Run [`DEFAULT_REPS`] repetitions of one cell, in a fixed order:
 ///
 /// 1. wait on readiness,
 /// 2. report the rep's start (the entry-condition reading),
@@ -363,11 +361,16 @@ pub fn run<T>(
     mut work: impl FnMut(usize) -> anyhow::Result<T>,
     mut sample: impl FnMut(usize, &Rep<T>) -> anyhow::Result<f64>,
 ) -> anyhow::Result<Measurement<T>> {
-    let reps = (0..REPS)
+    let reps = (0..DEFAULT_REPS.get())
         .map(|idx| {
             gate()?;
             (observer.on_before_rep_start)()?;
-            tracing::info!(cell = label, rep = idx + 1, reps = REPS, "measurement run");
+            tracing::info!(
+                cell = label,
+                rep = idx + 1,
+                reps = DEFAULT_REPS.get(),
+                "measurement run"
+            );
             prepare(idx)?;
 
             let started = Instant::now();
@@ -380,7 +383,7 @@ pub fn run<T>(
             tracing::info!(
                 cell = label,
                 rep = idx + 1,
-                reps = REPS,
+                reps = DEFAULT_REPS.get(),
                 sample_ms = sample,
                 "measurement run sampled"
             );
@@ -722,10 +725,10 @@ mod tests {
     fn each_rep_is_gated_then_bracketed_then_sampled() -> anyhow::Result<()> {
         let (result, events) = record(Ok, |idx, _| Ok(idx as f64));
 
-        assert_eq!(result?.iter().count(), REPS);
+        assert_eq!(result?.iter().count(), DEFAULT_REPS.get());
         assert_eq!(
             events,
-            (0..REPS)
+            (0..DEFAULT_REPS.get())
                 .flat_map(|idx| [
                     Event::Gate,
                     Event::Started,

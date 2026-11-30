@@ -2,21 +2,13 @@ package ai.liquid.pipette.llama
 
 import ai.liquid.pipette.LlamacppLoadMode
 import ai.liquid.pipette.NativeLib
+import ai.liquid.pipette.plantypes.BenchmarkEvalCompletionStopReason
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
-
-enum class BenchmarkEvalCompletionStopReason(val wireValue: String) {
-  EOS("eos"),
-  TRUNCATED("truncated"),
-  FAILURE("failure"),
-  UNKNOWN("unknown");
-
-  override fun toString(): String = wireValue
-}
 
 data class Generation(val text: String, val stopReason: BenchmarkEvalCompletionStopReason, val stopDetail: String?, val completionTokens: Long)
 

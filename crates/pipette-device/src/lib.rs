@@ -9,11 +9,14 @@
 //! [`MemoryPressure`] logs the host's memory pressure at a cell's start and
 //! each rep's edges; no row carries it. On Linux and Android,
 //! `drop_cached_files` drops a directory's page cache before a cell, so an
-//! earlier model's file does not crowd the next model's load.
+//! earlier model's file does not crowd the next model's load, and
+//! `empty_dma_heap_pool` empties the pool an NPU driver leaves full.
 
 mod capabilities;
 #[cfg(target_os = "macos")]
 mod die_temp;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod dma_heap_pool;
 mod memory_pressure;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod page_cache;
@@ -23,6 +26,8 @@ mod readings;
 pub use capabilities::hardware_capabilities;
 #[cfg(target_os = "macos")]
 pub use die_temp::die_temp_max_c;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use dma_heap_pool::empty_dma_heap_pool;
 pub use memory_pressure::MemoryPressure;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use page_cache::{DroppedCache, drop_cached_files};

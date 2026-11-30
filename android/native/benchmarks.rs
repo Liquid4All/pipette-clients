@@ -439,7 +439,7 @@ fn run_prefill_throughput(
 }
 
 // The measured-rep count for the perf benchmarks (prefill_throughput,
-// decode_throughput, end_to_end_latency) is `pipette_ops::measurement::REPS`
+// decode_throughput, end_to_end_latency) is `pipette_plan_types::DEFAULT_REPS.get()`
 // (5, matching llama-bench's default `--repetitions 5`), so this kernel and the
 // desktop engines share one source of truth instead of a local constant. Each
 // still runs one untimed warm-up pass first, whose shape comes from the same
@@ -560,7 +560,8 @@ fn measure_cell<T>(
         |_| work().map_err(anyhow::Error::new),
         |idx, rep| {
             let metric = sample(rep).map_err(anyhow::Error::new)?;
-            report_measurement(progress, idx, measurement::REPS).map_err(anyhow::Error::new)?;
+            report_measurement(progress, idx, pipette_plan_types::DEFAULT_REPS.get())
+                .map_err(anyhow::Error::new)?;
             Ok(metric)
         },
     )

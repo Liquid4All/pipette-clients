@@ -94,7 +94,7 @@ import Foundation
                 parameterImageWidth: width, parameterImageHeight: height,
                 parameterTextTokens: text, parameterDecodeTokens: decode,
                 parameterNumImages: images),
-            vis, readinessGate: gate, observer: noObserver())
+            vis, reps: 5, readinessGate: gate, observer: noObserver())
     }
 
     // MARK: - Shape of the run

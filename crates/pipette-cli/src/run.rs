@@ -6,6 +6,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::Context;
+use strum::IntoEnumIterator;
 
 use pipette_artifacts::quota::SweepPins;
 use pipette_artifacts::{
@@ -91,6 +92,9 @@ pub fn run_cell(
     // run left busy.
     pipette_subprocess::reap_orphans();
     client_config.runtimes.admit(spec)?;
+    // Before battery and context checks, so an unrunnable runtime reports its
+    // target refusal rather than a battery or flag error.
+    require_runnable_runtime(&spec.runtime)?;
     // Before prepare, so a battery refusal does not wait on minutes of weights.
     refuse_on_battery(&benchmark).map_err(HostNotReadyError)?;
     // mgmt checks a claimed cell at ingestion; a local run arrives unchecked.
@@ -193,7 +197,7 @@ fn prepare(
         spec.benchmark,
         benchmark.benchmark_id()
     );
-    require_desktop_runtime(&spec.runtime)?;
+    require_runnable_runtime(&spec.runtime)?;
     let runtimes = ws.runtimes();
     let models = ws.models();
 
@@ -265,6 +269,7 @@ fn prepare(
         model_flags: spec.model_flags.clone(),
         benchmark_flags: spec.benchmark_flags.clone(),
         benchmark,
+        reps: RunRequest::resolve_reps(spec.benchmark_flags.as_ref())?,
     };
     Ok((req, [runtime_in_use, model_in_use]))
 }
@@ -355,29 +360,151 @@ fn validate_spec_flags(
     Ok(())
 }
 
-fn require_desktop_runtime(runtime: &Runtime) -> anyhow::Result<()> {
-    match runtime {
-        Runtime::LlamacppCliStockTools(_)
-        | Runtime::MlxMacosPipette(_)
-        | Runtime::AppleCoreAiMacosPipette(_)
-        | Runtime::DockerVllm(_)
-        | Runtime::DockerSglang(_)
-        | Runtime::UvVllm(_)
-        | Runtime::UvSglang(_)
-        | Runtime::UvOpenvino(_)
-        | Runtime::UvOnnxGenai(_)
-        | Runtime::Ovms(_)
-        | Runtime::TrtEdgellm(_) => Ok(()),
-        Runtime::LlamacppApkPipette(_)
-        | Runtime::LlamacppIosPipette(_)
-        | Runtime::MlxIosPipette(_)
-        | Runtime::OnnxGenaiIosPipette(_)
-        | Runtime::AppleFoundation(_) => anyhow::bail!(
-            "runtime `{runtime}` is not a desktop CLI runtime; \
-             allowed: llamacpp_cli_stock_tools, mlx_macos_pipette, \
-             docker_vllm, docker_sglang, uv_vllm, uv_sglang, uv_openvino, \
-             uv_onnx_genai, ovms, trt_edgellm"
-        ),
+/// Whether this build runs a runtime, and if not, which of two reasons holds.
+///
+/// Two refusals because they are different facts. An app runtime is never this
+/// binary's to run on any target: the app on the device is its client. A CLI
+/// runtime off its platform is runnable, only not by this build, and telling a
+/// phone that refused `uv_vllm` it "is not a desktop CLI runtime" would be false.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeSupport {
+    /// This build runs it here.
+    Runs,
+    /// A CLI runtime, but not one the target this build was compiled for runs.
+    WrongTarget,
+    /// Never a CLI runtime: the engine is compiled into an app.
+    OnDeviceApp,
+}
+
+/// What this build can do with `runtime_type`, on the target it was compiled for.
+///
+/// Exhaustive and fail-closed, like `cell::is_compatible`: a new [`RuntimeType`]
+/// does not compile until someone has answered whether each target runs it.
+/// The `aarch64-linux-android` build is the same source as the desktop ones, so
+/// this is the one place it learns it has no `docker` and no `uv`.
+///
+/// The `cfg` on each engine arm of [`dispatch_run`] and on its engine crate in
+/// `Cargo.toml` restate this table, and nothing but review ties them: a row
+/// that says [`RuntimeSupport::Runs`] where its arm is compiled out gets
+/// [`not_dispatchable`]'s "admitted but this build has no engine". Change the
+/// three together.
+fn runtime_support(runtime_type: RuntimeType) -> RuntimeSupport {
+    runtime_support_on(std::env::consts::OS, runtime_type)
+}
+
+/// [`runtime_support`] for a build compiled for `target_os`, spelled as
+/// [`std::env::consts::OS`] spells it.
+///
+/// Taking the target as a value is what lets a test pin every target's rows on
+/// any host: CI runs no tests on the `aarch64-linux-android` build, only lints it.
+fn runtime_support_on(target_os: &str, runtime_type: RuntimeType) -> RuntimeSupport {
+    use RuntimeSupport::{OnDeviceApp, Runs, WrongTarget};
+
+    match runtime_type {
+        // Upstream publishes `android-arm64-v8a` and `android-arm64-snapdragon`
+        // archives beside the desktop ones, so the stock tools run everywhere
+        // this client does.
+        RuntimeType::LlamacppCliStockTools => Runs,
+
+        // `pipette-mlx` and `pipette-coreai` are `#![cfg(target_os = "macos")]`:
+        // elsewhere the crates are empty and there is no `run` to dispatch to.
+        RuntimeType::MlxMacosPipette | RuntimeType::AppleCoreAiMacosPipette => match target_os {
+            "macos" => Runs,
+            _ => WrongTarget,
+        },
+
+        // Each spawns a host program and serves over HTTP: `docker` for the image
+        // runtimes, `uv` for the venv ones. The desktops have them; a device does
+        // not, and a target no one has answered for yet is refused until someone
+        // does.
+        RuntimeType::DockerVllm
+        | RuntimeType::DockerSglang
+        | RuntimeType::UvVllm
+        | RuntimeType::UvSglang
+        | RuntimeType::UvOnnxGenai => match target_os {
+            "macos" | "linux" | "windows" => Runs,
+            _ => WrongTarget,
+        },
+
+        // OpenVINO's devices and OVMS's archives are Linux and Windows only, the
+        // same answer `refuse_foreign_os` gives where a spec is built; a test
+        // keeps the two from drifting.
+        RuntimeType::UvOpenvino | RuntimeType::Ovms => match target_os {
+            "linux" | "windows" => Runs,
+            _ => WrongTarget,
+        },
+
+        // TensorRT Edge-LLM runs on Jetson Orin Linux only, matching `runs_on`.
+        RuntimeType::TrtEdgellm => match target_os {
+            "linux" => Runs,
+            _ => WrongTarget,
+        },
+
+        // The engines are compiled into the apps, which are their own clients.
+        // An Android ONNX GenAI engine (PIP-593) is another row here, not a
+        // change to the rule.
+        RuntimeType::LlamacppApkPipette
+        | RuntimeType::LlamacppIosPipette
+        | RuntimeType::MlxIosPipette
+        | RuntimeType::OnnxGenaiIosPipette
+        | RuntimeType::AppleFoundation => OnDeviceApp,
+    }
+}
+
+/// The runtimes this build runs, in [`RuntimeType`] order, for a refusal to name.
+///
+/// Derived from [`runtime_support`] rather than written out, so it is right per
+/// target and cannot disagree with the gate that quotes it.
+fn runtimes_this_build_runs() -> String {
+    RuntimeType::iter()
+        .filter(|runtime_type| runtime_support(*runtime_type) == RuntimeSupport::Runs)
+        .map(|runtime_type| runtime_type.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Why this build cannot run `runtime_type`, ending in what it does run, or
+/// `None` when it runs here.
+///
+/// The one wording for both places that say so: the refusal a run or a pull
+/// meets, and the note a catalog listing prints beside refs it offers anyway.
+fn cannot_run_because(runtime_type: RuntimeType) -> Option<String> {
+    let reason = match runtime_support(runtime_type) {
+        RuntimeSupport::Runs => return None,
+        RuntimeSupport::OnDeviceApp => "is not a desktop CLI runtime".to_owned(),
+        RuntimeSupport::WrongTarget => format!("does not run on {}", std::env::consts::OS),
+    };
+    Some(format!(
+        "{reason}; this build runs: {}",
+        runtimes_this_build_runs()
+    ))
+}
+
+/// A runtime this build has no engine to run here (either built for another
+/// target OS, or compiled into an on-device app). Retriable: another client in
+/// the fleet can take the job.
+#[derive(Debug, thiserror::Error)]
+#[error("runtime `{runtime}` {because}")]
+pub struct UnrunnableRuntimeError {
+    runtime: &'static str,
+    because: String,
+}
+
+/// Refuse, before anything is installed, a runtime this build cannot run here.
+///
+/// It runs ahead of claims, [`run_cell`], [`prepare`], and `runtimes pull`, so
+/// a phone told to run `uv_vllm` says so immediately as a harness refusal
+/// instead of fetching the benchmark or downloading weights it cannot execute.
+///
+/// The runtime is named by its type, as [`ForeignOsError`] and a catalog note
+/// name it, not by its `Display` form, which is not a `--runtime` value.
+pub(crate) fn require_runnable_runtime(runtime: &Runtime) -> Result<(), UnrunnableRuntimeError> {
+    match cannot_run_because(RuntimeType::of(runtime)) {
+        None => Ok(()),
+        Some(because) => Err(UnrunnableRuntimeError {
+            runtime: runtime.headless_token(),
+            because,
+        }),
     }
 }
 
@@ -431,6 +558,30 @@ pub(crate) fn refuse_foreign_os(runtime: &Runtime, host_os: &str) -> Result<(), 
         }),
         _ => Ok(()),
     }
+}
+
+/// What a dispatch arm returns for a runtime this build has no engine for.
+///
+/// [`prepare`] refuses such a runtime first, so no run reaches here; if one
+/// ever did, it gets the same refusal rather than a second wording or a panic.
+fn not_dispatchable(runtime: &Runtime) -> anyhow::Error {
+    require_runnable_runtime(runtime)
+        .err()
+        .map(anyhow::Error::from)
+        .unwrap_or_else(|| {
+            anyhow::anyhow!(
+                "runtime `{}` is admitted but this build has no engine for it",
+                runtime.headless_token()
+            )
+        })
+}
+
+/// The note a listing of `runtime_type` builds owes a reader on a target that
+/// cannot run them, or `None` when this build runs them.
+pub(crate) fn catalog_note(runtime_type: RuntimeType) -> Option<String> {
+    cannot_run_because(runtime_type).map(|because| {
+        format!("note: `{runtime_type}` {because}. These refs are for another host.")
+    })
 }
 
 /// The cell's `benchmark_flags` deadline; `None` leaves the platform default.
@@ -657,6 +808,13 @@ fn dispatch_run(
     runtime_config: Option<&ExtraRuntimeConfiguration>,
     before_cell_script: Option<&str>,
     cancelled: &dyn Fn() -> bool,
+    #[cfg_attr(
+        target_os = "android",
+        expect(
+            unused_variables,
+            reason = "only the torch-oai engine reads it, and Android builds none"
+        )
+    )]
     programs: &ExternalPrograms,
 ) -> anyhow::Result<(RunResponse, RepTelemetry)> {
     let readiness_progress = ReadinessProgress::new();
@@ -780,17 +938,16 @@ fn dispatch_run(
                 .transpose()?,
         ),
         #[cfg(not(target_os = "macos"))]
-        (Runtime::MlxMacosPipette(_), _) => anyhow::bail!("the MLX runtime runs on macOS only"),
+        (Runtime::MlxMacosPipette(_), _) => Err(not_dispatchable(&req.runtime.declared)),
 
         #[cfg(target_os = "macos")]
         (Runtime::AppleCoreAiMacosPipette(_), _) => {
             pipette_coreai::run(req, &readiness_gate, &observer)
         }
         #[cfg(not(target_os = "macos"))]
-        (Runtime::AppleCoreAiMacosPipette(_), _) => {
-            anyhow::bail!("the Core AI runtime runs on macOS 27+ only")
-        }
+        (Runtime::AppleCoreAiMacosPipette(_), _) => Err(not_dispatchable(&req.runtime.declared)),
 
+        #[cfg(not(target_os = "android"))]
         (
             Runtime::DockerVllm(_)
             | Runtime::DockerSglang(_)
@@ -808,6 +965,7 @@ fn dispatch_run(
             programs,
         ),
 
+        #[cfg(not(target_os = "android"))]
         (Runtime::UvOpenvino(_), _) => pipette_openvino::run(
             req,
             &readiness_gate,
@@ -818,6 +976,7 @@ fn dispatch_run(
                 .transpose()?,
         ),
 
+        #[cfg(not(target_os = "android"))]
         (Runtime::UvOnnxGenai(_), _) => pipette_onnx_genai::run(
             req,
             &readiness_gate,
@@ -827,6 +986,7 @@ fn dispatch_run(
                 .transpose()?,
         ),
 
+        #[cfg(not(target_os = "android"))]
         (Runtime::Ovms(_), _) => pipette_ovms::run(
             req,
             &readiness_gate,
@@ -837,6 +997,7 @@ fn dispatch_run(
                 .transpose()?,
         ),
 
+        #[cfg(not(target_os = "android"))]
         (Runtime::TrtEdgellm(_), _) => pipette_trt_edgellm::run(
             req,
             &readiness_gate,
@@ -847,6 +1008,20 @@ fn dispatch_run(
                 .transpose()?,
         ),
 
+        // The Android build links none of these engines (see Cargo.toml).
+        #[cfg(target_os = "android")]
+        (
+            Runtime::DockerVllm(_)
+            | Runtime::DockerSglang(_)
+            | Runtime::UvVllm(_)
+            | Runtime::UvSglang(_)
+            | Runtime::UvOpenvino(_)
+            | Runtime::UvOnnxGenai(_)
+            | Runtime::Ovms(_)
+            | Runtime::TrtEdgellm(_),
+            _,
+        ) => Err(not_dispatchable(&req.runtime.declared)),
+
         (
             Runtime::LlamacppApkPipette(_)
             | Runtime::LlamacppIosPipette(_)
@@ -854,10 +1029,7 @@ fn dispatch_run(
             | Runtime::OnnxGenaiIosPipette(_)
             | Runtime::AppleFoundation(_),
             _,
-        ) => anyhow::bail!(
-            "runtime `{}` is not a desktop CLI runtime",
-            req.runtime.declared
-        ),
+        ) => Err(not_dispatchable(&req.runtime.declared)),
     };
     let mut response = attempt_watchdog::watched(&clock, engine)?;
 
@@ -904,6 +1076,7 @@ mod fixtures {
     /// No authored flags, so what the record carries came from resolution.
     pub(super) fn req(benchmark: BenchmarkDefinition) -> anyhow::Result<RunRequest> {
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(llamacpp()?),
             model: DeclaredBound::already_bound(gguf_text()?),
             runtime_flags: None,
@@ -945,6 +1118,20 @@ mod run_gate_tests {
         }))?)
     }
 
+    fn core_ai() -> anyhow::Result<Runtime> {
+        Ok(Runtime::AppleCoreAiMacosPipette(
+            pipette_plan_types::AppleCoreAiMacosPipette::bundled(),
+        ))
+    }
+
+    fn trt_edgellm() -> anyhow::Result<Runtime> {
+        Ok(serde_json::from_value(serde_json::json!({
+            "type": "trt_edgellm", "source": "vault_remote_archive",
+            "url": "/vault/resources/vault_0195c3e2/content",
+            "principal_id": "org_1", "flavor": "jetson-orin-cuda-13"
+        }))?)
+    }
+
     fn llamacpp_linux_cuda() -> anyhow::Result<Runtime> {
         Ok(serde_json::from_value(serde_json::json!({
             "type": "llamacpp_cli_stock_tools", "source": "remote_archive",
@@ -953,16 +1140,35 @@ mod run_gate_tests {
         }))?)
     }
 
+    /// What a runtime that needs a host program (`uv`, `docker`) meets on this
+    /// target: admitted on a desktop, refused on a phone.
+    const HOST_PROGRAM_RUNTIME: Option<&str> = if cfg!(target_os = "android") {
+        Some("does not run on android")
+    } else {
+        None
+    };
+
+    /// What OpenVINO or OVMS meets on this target: admitted on Linux and
+    /// Windows, refused everywhere else.
+    const LINUX_AND_WINDOWS_RUNTIME: Option<&str> =
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
+            None
+        } else {
+            Some("does not run on")
+        };
+
+    /// The CLI runs what its target can; an app runtime is refused by name
+    /// rather than failing somewhere inside an engine.
     #[rstest::rstest]
     #[case::llamacpp(super::fixtures::llamacpp, None)]
-    #[case::onnx_genai(onnx_genai, None)]
+    #[case::onnx_genai(onnx_genai, HOST_PROGRAM_RUNTIME)]
     #[case::apple_foundation(apple_foundation, Some("not a desktop CLI runtime"))]
-    #[case::ovms(ovms, None)]
-    fn the_desktop_gate_admits_desktop_runtimes_only(
+    #[case::ovms(ovms, LINUX_AND_WINDOWS_RUNTIME)]
+    fn the_gate_admits_only_what_this_build_runs(
         #[case] runtime: fn() -> anyhow::Result<Runtime>,
         #[case] refusal: Option<&str>,
     ) -> anyhow::Result<()> {
-        match (require_desktop_runtime(&runtime()?), refusal) {
+        match (require_runnable_runtime(&runtime()?), refusal) {
             (Ok(()), None) => {}
             (Err(err), Some(reason)) => assert!(err.to_string().contains(reason), "{err}"),
             (Ok(()), Some(reason)) => anyhow::bail!("admitted, expected {reason:?}"),
@@ -1008,6 +1214,27 @@ mod run_gate_tests {
         }
     }
 
+    /// The runtime table and [`refuse_foreign_os`] give one answer for every
+    /// runtime the OS gate names, on every OS either knows.
+    #[rstest::rstest]
+    #[case::openvino(openvino)]
+    #[case::ovms(ovms)]
+    #[case::trt_edgellm(trt_edgellm)]
+    #[case::core_ai(core_ai)]
+    fn the_table_and_the_os_gate_agree(
+        #[case] runtime: fn() -> anyhow::Result<Runtime>,
+    ) -> anyhow::Result<()> {
+        let runtime = runtime()?;
+        for target_os in ["linux", "windows", "macos", "android", "ios", "freebsd"] {
+            assert_eq!(
+                runtime_support_on(target_os, RuntimeType::of(&runtime)) == RuntimeSupport::Runs,
+                refuse_foreign_os(&runtime, target_os).is_ok(),
+                "{runtime} on {target_os}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_os_refusal_names_the_runtime_and_both_oses() -> anyhow::Result<()> {
         let err = refuse_foreign_os(&openvino()?, "macos")
@@ -1020,6 +1247,167 @@ mod run_gate_tests {
         Ok(())
     }
 
+    /// Every build runs the stock tools, and no build runs an app's engine.
+    /// The rest depends on the target, and is pinned per target below.
+    #[test]
+    fn every_build_runs_the_stock_tools_and_no_app_runtime() {
+        for runtime_type in RuntimeType::iter() {
+            let support = runtime_support(runtime_type);
+            match runtime_type {
+                RuntimeType::LlamacppCliStockTools => {
+                    assert_eq!(support, RuntimeSupport::Runs, "{runtime_type}");
+                }
+                RuntimeType::LlamacppApkPipette
+                | RuntimeType::LlamacppIosPipette
+                | RuntimeType::MlxIosPipette
+                | RuntimeType::OnnxGenaiIosPipette
+                | RuntimeType::AppleFoundation => {
+                    assert_eq!(support, RuntimeSupport::OnDeviceApp, "{runtime_type}");
+                }
+                RuntimeType::MlxMacosPipette
+                | RuntimeType::AppleCoreAiMacosPipette
+                | RuntimeType::DockerVllm
+                | RuntimeType::DockerSglang
+                | RuntimeType::UvVllm
+                | RuntimeType::UvSglang
+                | RuntimeType::UvOpenvino
+                | RuntimeType::UvOnnxGenai
+                | RuntimeType::Ovms
+                | RuntimeType::TrtEdgellm => {
+                    assert_ne!(support, RuntimeSupport::OnDeviceApp, "{runtime_type}");
+                }
+            }
+        }
+    }
+
+    /// A refusal names what this build does run, and the list is the gate's
+    /// own answer rather than a copy that can drift from it.
+    #[test]
+    fn a_refusal_lists_exactly_what_the_gate_admits() -> anyhow::Result<()> {
+        let Err(err) = require_runnable_runtime(&apple_foundation()?) else {
+            anyhow::bail!("apple_foundation was admitted");
+        };
+        let listed = err
+            .to_string()
+            .rsplit_once("this build runs: ")
+            .map(|(_, list)| list.to_owned())
+            .ok_or_else(|| anyhow::anyhow!("no list in {err}"))?;
+        let admitted: Vec<String> = RuntimeType::iter()
+            .filter(|runtime_type| runtime_support(*runtime_type) == RuntimeSupport::Runs)
+            .map(|runtime_type| runtime_type.to_string())
+            .collect();
+        assert_eq!(listed.split(", ").collect::<Vec<_>>(), admitted);
+        Ok(())
+    }
+
+    /// A catalog note and the refusal a pasted ref meets are one answer: the
+    /// note says, about the type, what the refusal says about the runtime.
+    #[test]
+    fn a_catalog_note_says_what_the_refusal_says() -> anyhow::Result<()> {
+        assert_eq!(catalog_note(RuntimeType::LlamacppCliStockTools), None);
+        let note = catalog_note(RuntimeType::AppleFoundation)
+            .ok_or_else(|| anyhow::anyhow!("no note for an app runtime"))?;
+        let Err(refusal) = require_runnable_runtime(&apple_foundation()?) else {
+            anyhow::bail!("apple_foundation was admitted");
+        };
+        let because = refusal
+            .to_string()
+            .split_once("` ")
+            .map(|(_, because)| because.to_owned())
+            .ok_or_else(|| anyhow::anyhow!("unexpected refusal shape: {refusal}"))?;
+        assert!(
+            note.contains(&because),
+            "note {note:?} vs refusal {because:?}"
+        );
+        Ok(())
+    }
+
+    /// A refusal names the runtime by its type, as [`ForeignOsError`] and a
+    /// catalog note do: its `Display` form is not a `--runtime` value.
+    #[test]
+    fn a_refusal_names_the_runtime_by_its_type() -> anyhow::Result<()> {
+        let runtime: Runtime = serde_json::from_value(serde_json::json!({
+            "type": "llamacpp_apk_pipette",
+            "repository_url": "github.com/ggml-org/llama.cpp",
+            "version": "b9050",
+            "flavor": "android-arm64-v8",
+        }))?;
+        let err = require_runnable_runtime(&runtime)
+            .err()
+            .context("an app runtime must be refused")?
+            .to_string();
+        assert!(err.starts_with("runtime `llamacpp_apk_pipette` "), "{err}");
+        assert!(!err.contains(&runtime.to_string()), "{err}");
+        Ok(())
+    }
+
+    /// What each target's build runs, pinned on every host: the Android rows
+    /// are otherwise checked only on a device, since CI runs no tests there.
+    #[rstest::rstest]
+    #[case::android("android", &[RuntimeType::LlamacppCliStockTools])]
+    #[case::macos("macos", MACOS_RUNS)]
+    #[case::linux("linux", LINUX_RUNS)]
+    #[case::windows("windows", WINDOWS_RUNS)]
+    #[case::a_target_with_no_row("freebsd", &[RuntimeType::LlamacppCliStockTools])]
+    fn each_target_runs_what_its_build_has_an_engine_for(
+        #[case] target_os: &str,
+        #[case] runs: &[RuntimeType],
+    ) {
+        let admitted: Vec<RuntimeType> = RuntimeType::iter()
+            .filter(|runtime_type| {
+                runtime_support_on(target_os, *runtime_type) == RuntimeSupport::Runs
+            })
+            .collect();
+        let expected: Vec<RuntimeType> = RuntimeType::iter()
+            .filter(|runtime_type| runs.contains(runtime_type))
+            .collect();
+        assert_eq!(admitted, expected, "{target_os}");
+    }
+
+    /// The macOS build: every host-program runtime, MLX, and Core AI, but not
+    /// OpenVINO, OVMS, or TensorRT Edge-LLM.
+    const MACOS_RUNS: &[RuntimeType] = &[
+        RuntimeType::LlamacppCliStockTools,
+        RuntimeType::DockerVllm,
+        RuntimeType::DockerSglang,
+        RuntimeType::UvVllm,
+        RuntimeType::UvSglang,
+        RuntimeType::UvOnnxGenai,
+        RuntimeType::MlxMacosPipette,
+        RuntimeType::AppleCoreAiMacosPipette,
+    ];
+
+    /// The Linux build: every host-program runtime, OpenVINO, OVMS, and
+    /// TensorRT Edge-LLM, but not MLX or Core AI.
+    const LINUX_RUNS: &[RuntimeType] = &[
+        RuntimeType::LlamacppCliStockTools,
+        RuntimeType::DockerVllm,
+        RuntimeType::DockerSglang,
+        RuntimeType::UvVllm,
+        RuntimeType::UvSglang,
+        RuntimeType::UvOpenvino,
+        RuntimeType::UvOnnxGenai,
+        RuntimeType::Ovms,
+        RuntimeType::TrtEdgellm,
+    ];
+
+    /// The Windows build: every host-program runtime, OpenVINO, and OVMS, but
+    /// neither MLX, Core AI, nor TensorRT Edge-LLM.
+    const WINDOWS_RUNS: &[RuntimeType] = &[
+        RuntimeType::LlamacppCliStockTools,
+        RuntimeType::DockerVllm,
+        RuntimeType::DockerSglang,
+        RuntimeType::UvVllm,
+        RuntimeType::UvSglang,
+        RuntimeType::UvOpenvino,
+        RuntimeType::UvOnnxGenai,
+        RuntimeType::Ovms,
+    ];
+
+    /// Only "on external power, not charging" holds still enough for a ratio.
+    /// Charging is refused with discharging: a fast-charging battery throttles
+    /// the GPU even on AC. An unreadable state warns rather than refusing, so
+    /// the cell stays runnable on a host this client cannot probe.
     #[rstest::rstest]
     #[case(Some(DevicePowerState::PluggedInNotCharging), PowerVerdict::Stable)]
     #[case(Some(DevicePowerState::Charging), PowerVerdict::Moving)]
@@ -1066,6 +1454,7 @@ mod resolved_flags_tests {
             "org": "o", "repo_name": "r", "model": "a.gguf", "mmproj": "mm.gguf"
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             model: DeclaredBound::already_bound(model),
             ..req(BenchmarkDefinition::VlMaxMemory(VlMaxMemoryBenchmark {
                 benchmark_id: BenchmarkId::try_new("vl_max_memory".to_owned())?,
@@ -1086,6 +1475,7 @@ mod resolved_flags_tests {
         };
 
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             benchmark: BenchmarkDefinition::AsrMaxMemory(AsrMaxMemoryBenchmark {
                 benchmark_id: BenchmarkId::try_new(
                     "asr_max_memory_10000ms_text0_decode256".to_owned(),
@@ -1108,6 +1498,7 @@ mod resolved_flags_tests {
             "org": "o", "repo_name": "r", "prefix": "int4-sym-cw"
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(super::fixtures::openvino()?),
             model: DeclaredBound::already_bound(model),
             ..req(benchmark)?
@@ -1243,6 +1634,7 @@ mod resolved_flags_tests {
     fn skin_flag_is_rejected_off_android() -> anyhow::Result<()> {
         let flags = BenchmarkFlags::PrefillThroughputLlamacppCliStockToolsGgufText {
             attempt_timeout_seconds: None,
+            repetitions: None,
             readiness: Some(ReadinessOverrides {
                 max_wait_secs: None,
                 skip_thermal: None,
@@ -1357,6 +1749,7 @@ mod resolved_flags_tests {
         let apple: Runtime =
             serde_json::from_value(serde_json::json!({"type": "apple_foundation"}))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(apple),
             ..req(BenchmarkDefinition::PrefillThroughput(
                 PrefillThroughputBenchmark {
@@ -1447,6 +1840,7 @@ mod spec_policy_tests {
 
     fn req_with(benchmark_flags: Option<BenchmarkFlags>) -> anyhow::Result<RunRequest> {
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             benchmark_flags,
             ..req(prefill()?)?
         })
@@ -1456,6 +1850,7 @@ mod spec_policy_tests {
         Some(
             BenchmarkFlags::PrefillThroughputLlamacppCliStockToolsGgufText {
                 attempt_timeout_seconds: None,
+                repetitions: None,
                 readiness: Some(ReadinessOverrides {
                     max_wait_secs,
                     skip_thermal,
@@ -1483,7 +1878,7 @@ mod spec_policy_tests {
         "runtime_flags"
     )]
     #[case::benchmark(
-        |s: &mut ClientRunSpec| s.benchmark_flags = Some(BenchmarkFlags::DecodeThroughputLlamacppCliStockToolsGgufText { attempt_timeout_seconds: None, readiness: None }),
+        |s: &mut ClientRunSpec| s.benchmark_flags = Some(BenchmarkFlags::DecodeThroughputLlamacppCliStockToolsGgufText { attempt_timeout_seconds: None, repetitions: None, readiness: None }),
         "benchmark_flags"
     )]
     fn flags_for_another_cell_are_refused(

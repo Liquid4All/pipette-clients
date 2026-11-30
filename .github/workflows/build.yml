@@ -8,6 +8,9 @@ on:
   # No base-branch filter: stacked PRs target intermediate heads, not only main.
   pull_request:
   workflow_dispatch:
+  # Nightly, so a break from a toolchain, image or dependency shows without a merge. Never publishes.
+  schedule:
+    - cron: "30 5 * * *"
 
 concurrency:
   # Only pull requests supersede each other. Everything else keys on run_id,
@@ -113,6 +116,9 @@ jobs:
               # So a PR that loosens the license gate is checked by it.
               - 'ci/android-*.py'
               - '.github/**'
+              # ContractTest round-trips the fixtures even when no Kotlin changed, as
+              # the iOS ContractTests do; `android/**` already covers its allowlists.
+              - 'crates/pipette-contract/fixtures/**'
             adbconnector:
               # Standalone Gradle build (no Rust, NDK or submodules), so not folded into `android`.
               # '.github/**' in every filter: a PR that edits a job must exercise it.
@@ -590,6 +596,7 @@ jobs:
             vendor/llamacpp-prismml \
             vendor/llamacpp-prismml-b10828 \
             vendor/llamacpp-lfm3 \
+            vendor/llamacpp-b12645 \
             vendor/onnxruntime \
             vendor/onnxruntime-genai
 
@@ -631,6 +638,12 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
           SCCACHE_GHA_VERSION: "2"
           PIPETTE_LLAMA_VARIANT: lfm3
+        run: ./ios/build-llama.sh device
+
+      - name: Build llama.cpp (b12645)
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          PIPETTE_LLAMA_VARIANT: b12645
         run: ./ios/build-llama.sh device
 
       - name: Read the ONNX submodule pins
@@ -679,6 +692,7 @@ jobs:
             llamacpp-prismml
             llamacpp-prismml-b10828
             llamacpp-lfm3
+            llamacpp-b12645
           )
           xcodebuild archive \
             -project ios/Pipette/Pipette.xcodeproj \

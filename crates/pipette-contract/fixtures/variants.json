@@ -117,7 +117,8 @@
       "benchmark_flags/decode_throughput.docker_vllm.torch.json"
     ],
     "decode_throughput_llamacpp_apk_pipette_gguf_text": [
-      "benchmark_flags/decode_throughput.llamacpp_apk_pipette.gguf_text.json"
+      "benchmark_flags/decode_throughput.llamacpp_apk_pipette.gguf_text.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json"
     ],
     "decode_throughput_llamacpp_cli_stock_tools_gguf_text": [
       "benchmark_flags/decode_throughput.llamacpp_cli_stock_tools.gguf_text.json"
@@ -521,6 +522,9 @@
       "model/gguf_text.absolute_file.json"
     ],
     "huggingface": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.decode_throughput.llamacpp_ios_pipette.gguf_text.json",
       "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.eval.llamacpp_ios_pipette.gguf_text.eval.gguf_text.json",
       "model/gguf_text.huggingface.json",
@@ -572,6 +576,9 @@
   },
   "LlamacppApkPipetteFlavor": {
     "android-arm64-v8": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "runtime/llamacpp_apk_pipette.android-arm64-v8.json"
     ]
   },
@@ -626,6 +633,7 @@
       "runtime_flags/max_memory_usage.llamacpp_ios_pipette.gguf_text.mmap_mlock.json"
     ],
     "none": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
       "runtime_flags/prefill_throughput.llamacpp_ios_pipette.gguf_text.none.json"
     ]
   },
@@ -651,6 +659,9 @@
       "client_run_spec/core_ai.huggingface.core_ai_macos_pipette.json"
     ],
     "gguf_text": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.decode_throughput.llamacpp_ios_pipette.gguf_text.json",
       "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.eval.llamacpp_ios_pipette.gguf_text.eval.gguf_text.json",
       "model/gguf_text.absolute_file.json",
@@ -707,6 +718,7 @@
       "model_flags/asr_eval.torch.json"
     ],
     "eval_gguf_text": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.eval.llamacpp_ios_pipette.gguf_text.eval.gguf_text.json",
       "model_flags/eval.gguf_text.json",
       "model_flags/eval.gguf_text.low.json"
@@ -812,6 +824,9 @@
       "runtime/docker_vllm.nvidia_gpu.json"
     ],
     "llamacpp_apk_pipette": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "runtime/llamacpp_apk_pipette.android-arm64-v8.json"
     ],
     "llamacpp_cli_stock_tools": [
@@ -906,6 +921,7 @@
       "runtime_flags/decode_throughput.docker_vllm.torch.float.json"
     ],
     "decode_throughput_llamacpp_apk_pipette_gguf_text": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json",
       "runtime_flags/decode_throughput.llamacpp_apk_pipette.gguf_text.json"
     ],
     "decode_throughput_llamacpp_cli_stock_tools_gguf_text": [
@@ -966,6 +982,7 @@
       "runtime_flags/eval.docker_vllm.torch.json"
     ],
     "eval_llamacpp_apk_pipette_gguf_text": [
+      "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.eval.llamacpp_apk_pipette.gguf_text.eval.gguf_text.json",
       "runtime_flags/eval.llamacpp_apk_pipette.gguf_text.json"
     ],
     "eval_llamacpp_cli_stock_tools_gguf_text": [

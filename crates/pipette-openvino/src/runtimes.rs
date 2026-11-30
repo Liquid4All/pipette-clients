@@ -115,6 +115,7 @@ mod tests {
         runtime_flags: Option<RuntimeFlags>,
     ) -> anyhow::Result<RunRequest> {
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound { declared, bound },
             model: DeclaredBound::already_bound(openvino_model()?),
             runtime_flags,

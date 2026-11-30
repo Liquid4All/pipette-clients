@@ -265,7 +265,7 @@ nonisolated enum RunCell {
         let series = ThermalSeries<RepSample>()
         // The corpus traversal is one rep and reports its own samples.
         let reps = RepProgress(total: request.benchmark.benchmarkType == .vlSpecDecode
-                                   ? nil : BenchmarkMeasurement.reps,
+                                   ? nil : BenchmarkMeasurement.reps(request.benchmarkFlags),
                                progress: progress)
         // Sampled inside the device readings, so their IPC stays out of the clock window.
         let clocks = RepClocks(marker: request.benchmark.benchmarkId.value)

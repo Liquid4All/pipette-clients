@@ -32,8 +32,13 @@ use crate::models::ResolvedMlxModel;
 use crate::runtimes::ResolvedMlxPython;
 use crate::{chat, completions, server, tokenizer};
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the request's parts, and the seams its entry takes"
+)]
 pub(super) fn run(
     benchmark: &VlThroughputBenchmark,
+    reps: NonZeroUsize,
     benchmark_flags: Option<&BenchmarkFlags>,
     venv_python: &ResolvedMlxPython,
     model_dir: &ResolvedMlxModel,
@@ -116,7 +121,7 @@ pub(super) fn run(
     let mut attempt = 0;
     let result = measurement::vl_throughput(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -188,6 +193,7 @@ mod tests {
         let gated = Cell::new(false);
         let Err(err) = run(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             None,
             &ResolvedMlxPython::try_from(&bound_runtime(tmp.path())?)?,
             &ResolvedMlxModel::try_from(&bound_model(tmp.path(), false)?)?,
@@ -231,6 +237,7 @@ mod tests {
         };
         let response = run(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             None,
             &venv_python,
             &model_dir,

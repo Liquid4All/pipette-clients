@@ -4,8 +4,10 @@ import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.JobCell
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.JobStatus
+import ai.liquid.pipette.LocalStorage
 import ai.liquid.pipette.PrivateKeyHex
 import ai.liquid.pipette.RegistrationData
+import ai.liquid.pipette.Secrets
 import ai.liquid.pipette.toHex
 
 /**
@@ -60,4 +62,23 @@ object HeadlessTestFixtures {
    * one under test. Deterministic because a test asserting a whole line needs to know what the line will say.
    */
   fun privateKeyHex(fill: Int = 7): PrivateKeyHex = PrivateKeyHex(ByteArray(32) { (it + fill).toByte() }.toHex())
+
+  fun tools(
+    storage: LocalStorage,
+    secrets: Secrets,
+    updatesClientDetails: HeadlessAct.UpdatesClientDetails = HeadlessAct.UpdatesClientDetails { _, _, d -> d },
+  ): HeadlessAct.Tools =
+    HeadlessAct.Tools(
+      storage = storage,
+      secrets = secrets,
+      runs =
+        object : HeadlessAct.Runs {
+          override fun resume(jobId: String) = Unit
+
+          override fun retryFailed(jobId: String) = Unit
+        },
+      pulls = HeadlessAct.Pulls { _, _ -> true },
+      externalFilesDir = null,
+      updatesClientDetails = updatesClientDetails,
+    )
 }

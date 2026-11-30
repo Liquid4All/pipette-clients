@@ -7,7 +7,7 @@
     "vlm_eval": "no vlm_eval engine on iOS"
   },
   "BenchmarkEvalCompletionStopReason": {
-    "doom_loop": "legacy, never produced; no iOS build wrote it, so no checkpoint here holds one"
+    "doom_loop": "vLLM's runaway-repetition finish produces it, which no iOS engine has a counterpart of; no iOS build wrote it, so no checkpoint here holds one"
   },
   "BenchmarkFlags": {
     "asr_eval_llamacpp_cli_stock_tools_gguf_vision": "desktop runtime",

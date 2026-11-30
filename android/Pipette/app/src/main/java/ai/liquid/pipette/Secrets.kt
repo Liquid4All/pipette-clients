@@ -440,6 +440,24 @@ value class PrivateKeyHex(val value: String) {
   override fun toString(): String = "PrivateKeyHex(redacted)"
 }
 
+/** A Hugging Face user token, wrapped so no generated `toString` can print it, as [PrivateKeyHex] wraps the signing key. */
+@JvmInline
+value class HfToken(val value: String) {
+  override fun toString(): String = "HfToken(redacted)"
+}
+
+/** A registration pre-approval key, wrapped so no generated `toString` can print it, as [PrivateKeyHex] wraps the signing key. */
+@JvmInline
+value class PreauthKey(val value: String) {
+  override fun toString(): String = "PreauthKey(redacted)"
+}
+
+/** An identity bundle token, wrapped so no generated `toString` can print the signing key it decodes to. */
+@JvmInline
+value class BundleToken(val value: String) {
+  override fun toString(): String = "BundleToken(redacted)"
+}
+
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
 /**

@@ -187,7 +187,7 @@ class JobsScreen(ctx: ScreenContext) : Screen(ctx) {
               .groupBy { it.benchmarkType }
               .toSortedMap(compareBy<String> { BenchmarkCatalog.typeRank(it) })
               .forEach { (type, items) ->
-                val isVlGroupDisabled = BenchmarkType.fromWire(type)?.requiresVisionProjector == true && !hasVlModelSelected
+                val isVlGroupDisabled = benchmarkTypeOrNull(type)?.requiresVisionProjector == true && !hasVlModelSelected
                 val enabledItems = if (isVlGroupDisabled) emptyList() else items
                 val allGroupSelected = enabledItems.isNotEmpty() && enabledItems.all { selectedBenchmarkIds.contains(it.benchmarkId.toString()) }
                 addView(label(BenchmarkCatalog.displayName(type)))
@@ -940,7 +940,7 @@ class JobsScreen(ctx: ScreenContext) : Screen(ctx) {
     selectedBenchmarkIds.removeAll(BenchmarkCatalog.selectable.filter { it.type.requiresVisionProjector }.map { it.benchmarkId.toString() }.toSet())
   }
 
-  private fun toggleBenchmarkGroup(items: List<BenchmarkDefinition>, allSelected: Boolean) {
+  private fun toggleBenchmarkGroup(items: List<CatalogBenchmark>, allSelected: Boolean) {
     if (allSelected) {
       selectedBenchmarkIds.removeAll(items.map { it.benchmarkId.toString() }.toSet())
     } else {

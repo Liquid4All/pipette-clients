@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.fakes.CatalogBenchmarks
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -99,7 +100,7 @@ class ModelStoreRefTest {
     assertEquals("abc123", (JobRunner.visionRef(weights, pinned.single()) as? Model.GgufVision)?.model?.repo?.revision?.value)
 
     val projectors = pinned + unpinned
-    val benchmark = BenchmarkDefinition.VlThroughput(BenchmarkId.parse("vl_throughput_256x256_32_128"), 256, 256, 32, 128)
+    val benchmark = CatalogBenchmarks.vl("vl_throughput_256x256_32_128", 256, 256, 32, 128)
     val cells = JobRunner.planCells(listOf(weights), projectors, listOf(benchmark), projectors.map { it.path }.toSet())
 
     assertEquals(pinned.single().path, cells.single().mmprojPath)
@@ -111,7 +112,8 @@ class ModelStoreRefTest {
     val pinnedKey = "org/model@abc123/model.gguf"
     val unpinned = put("org/model/model.gguf")
 
-    assertEquals(unpinned.absolutePath, LocalStorage.resolveModelPath(pinnedKey, temp.root))
+    assertEquals(unpinned.absolutePath, LocalStorage.resolveModelPath("model.gguf", temp.root))
+    assertNull(LocalStorage.resolveModelPath(pinnedKey, temp.root))
     assertNull(LocalStorage.resolveModelFile(pinnedKey, temp.root))
 
     val pinned = put(pinnedKey)

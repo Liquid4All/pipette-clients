@@ -8,6 +8,7 @@ nonisolated extension OnnxGenaiExecute {
     static func endToEndLatency(
         _ benchmark: EndToEndLatencyBenchmark,
         model: ResolvedOnnxGenaiModel,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -18,7 +19,7 @@ nonisolated extension OnnxGenaiExecute {
             let ids = try await OnnxGenaiRuntime.promptIds(
                 targetTokens: Int(benchmark.parameterPrefillTokens.value), tokenizer: loaded.tokenizer)
             return try await BenchmarkMeasurement.endToEnd(
-                benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+                benchmark, reps: reps, readinessGate: readinessGate,
                 observer: observer, warmup: .once, ctx: loaded
             ) { loaded in
                 let timing = try OnnxGenaiRuntime.generate(loaded, promptIds: ids,

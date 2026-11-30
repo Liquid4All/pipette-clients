@@ -230,13 +230,14 @@ Some models need a llama.cpp other than the `vendor/llama.cpp` pin. Each
 `vendor/llamacpp-<name>` submodule pins one more for iOS only, built into a
 framework of its own, `llamacpp-<name>.framework`, that the
 [private-API build](private-thermal-release-build.md) carries beside main's
-`llamacpp.framework`. There are three:
+`llamacpp.framework`. There are four:
 
 | Variant | Repository | Pin | For |
 |---|---|---|---|
 | `prismml` | `github.com/PrismML-Eng/llama.cpp` | tag `prism-b10777-e3de715` | PrismML's 1-bit and ternary formats |
 | `prismml-b10828` | `github.com/PrismML-Eng/llama.cpp` | tag `prism-b10828-a153697` | the same formats at the tag PrismML's `Bonsai-demo` repo pins; `prismml` stays for the plans that name b10777 |
 | `lfm3` | `github.com/ggml-org/llama.cpp` | commit `418f905a4efe910d2a75636bbe65d48eca38790a`, the head of its `master` branch, which has no tag (after `b11986`) | the LFM3 architecture, which upstream added after the main pin (#31252, #31257) |
+| `b12645` | `github.com/ggml-org/llama.cpp` | tag `b12645` | Inkling-2-Mini (`inkling2_loop`, upstream #32694), which upstream added after the main pin; the stock tag the desktop Inkling cells run |
 
 A process that runs cells loads one pin: the one that a headless run's
 `runtime=` names, or main if the run names none
@@ -262,12 +263,15 @@ carries only main. Its `ci_pre_xcodebuild.sh` fails a workflow that sets
   An untagged commit stays fetchable only while a branch contains it, so a
   force-push or a deletion upstream can fail the `ios-archive` checkout.
 - The patch series is `ios/patches/llamacpp-<name>/` when that directory exists,
-  else the main `ios/patches/` series. All three variants carry their own series.
+  else the main `ios/patches/` series. All four variants carry their own series.
   `prismml` and `prismml-b10828` sit on upstream bases older than the main pin's
-  and patch them differently. `lfm3` sits on a base later than the main pin's.
-  Upstream `ggml-org/llama.cpp#31321` changed the no-mmap weight load there, so
-  its `003` is rebased onto it. Its `002` is the main one with its hunk offsets
-  moved.
+  and patch them differently. `lfm3` and `b12645` sit on bases later than the
+  main pin's. Upstream `ggml-org/llama.cpp#31321` changed the no-mmap weight load
+  there, so their `003` is rebased onto it. `lfm3`'s `002` is the main one with
+  its hunk offsets moved. `b12645` carries only `003`: its base already allocates
+  Apple host buffers with `vm_allocate`, which is what `002` does, and stages
+  no-mmap loads through a CPU buffer sized like the largest tensor, which its
+  `003` bounds to 16 MiB.
 - Swift compiles once, against main's headers. It calls the loaded pin through
   the table that the pin exports, and each pin fills its table from its own
   headers (`ios/native/pipette_llama_table.cpp`). If the prototypes,

@@ -121,6 +121,7 @@ fn run_all(
             );
             flags.device = Some(device.clone());
             let req = RunRequest {
+                reps: pipette_plan_types::DEFAULT_REPS,
                 runtime: DeclaredBound::already_bound(runtime.clone()),
                 model: DeclaredBound::already_bound(model.clone()),
                 runtime_flags: Some(RuntimeFlags::try_from(flags)?),

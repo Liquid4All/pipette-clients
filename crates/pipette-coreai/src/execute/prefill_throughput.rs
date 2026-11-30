@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, path::PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,7 @@ pub(super) fn run(
 
     let result = shared::prefill(
         benchmark,
-        NonZeroUsize::try_from(shared::REPS)?,
+        req.reps,
         readiness_gate,
         *observer,
         MeasurementWarmup::Once,

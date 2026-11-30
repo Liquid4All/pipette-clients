@@ -165,6 +165,8 @@ class LlamaBenchmarkInstrumentedTest {
       {
         "benchmark_id": "test_eval",
         "benchmark_type": "eval",
+        "parameter_eval_id": "test_eval",
+        "parameter_dataset_name": "test",
         "parameter_max_tokens": 16,
         "samples": [
           {
@@ -205,12 +207,12 @@ class LlamaBenchmarkInstrumentedTest {
 
     val c1 = completions.getJSONObject(0)
     assertEquals("sample_1", c1.getString("id"))
-    assertFalse(c1.getBoolean("failed"))
+    assertFalse(c1.optBoolean("failed", false))
     assertTrue(c1.getString("completion").isNotEmpty())
 
     val c2 = completions.getJSONObject(1)
     assertEquals("sample_2", c2.getString("id"))
-    assertFalse(c2.getBoolean("failed"))
+    assertFalse(c2.optBoolean("failed", false))
     assertTrue(c2.getString("completion").isNotEmpty())
     Log.i(tag, "Eval result: $resultJson")
   }
@@ -227,6 +229,8 @@ class LlamaBenchmarkInstrumentedTest {
       {
         "benchmark_id": "test_mcq",
         "benchmark_type": "eval",
+        "parameter_eval_id": "test_mcq",
+        "parameter_dataset_name": "test",
         "parameter_max_tokens": 1,
         "parameter_mcq_choices": ["A", "B", "C", "D"],
         "samples": [
@@ -261,7 +265,7 @@ class LlamaBenchmarkInstrumentedTest {
     assertEquals(1, completions.length())
     val c = completions.getJSONObject(0)
     assertEquals("mcq_1", c.getString("id"))
-    assertFalse(c.getBoolean("failed"))
+    assertFalse(c.optBoolean("failed", false))
     assertTrue(listOf("A", "B", "C", "D").contains(c.getString("completion")))
     Log.i(tag, "MCQ result: $resultJson")
   }
@@ -282,6 +286,9 @@ class LlamaBenchmarkInstrumentedTest {
       {
         "benchmark_id": "test_vlm_eval",
         "benchmark_type": "vlm_eval",
+        "parameter_lmms_task": "mmstar",
+        "parameter_dataset_version": "test",
+        "parameter_sample_count": 1,
         "parameter_max_tokens": 16,
         "samples": [
           {
@@ -308,7 +315,7 @@ class LlamaBenchmarkInstrumentedTest {
         nGpuLayers = 0,
         contextSize = LlamaBenchmark.EVAL_PROMPT_BUDGET + 16,
         nUbatch = 128,
-        loadMode = LlamacppLoadMode.NONE,
+        loadMode = LlamacppLoadMode.READ,
         mmprojPath = mmprojFile.absolutePath,
         progress = null,
         cooldown = null,
@@ -322,7 +329,7 @@ class LlamaBenchmarkInstrumentedTest {
 
     val c1 = completions.getJSONObject(0)
     assertEquals("sample_1", c1.getString("id"))
-    assertFalse("failed_reason: ${c1.optString("failed_reason")}", c1.getBoolean("failed"))
+    assertFalse("failed_reason: ${c1.optString("failed_reason")}", c1.optBoolean("failed", false))
     assertTrue(c1.getString("completion").isNotEmpty())
     Log.i(tag, "vlm_eval result: $resultJson")
   }
@@ -343,6 +350,9 @@ class LlamaBenchmarkInstrumentedTest {
       {
         "benchmark_id": "test_vlm_mcq",
         "benchmark_type": "vlm_eval",
+        "parameter_lmms_task": "mmstar",
+        "parameter_dataset_version": "test",
+        "parameter_sample_count": 1,
         "parameter_max_tokens": 1,
         "parameter_mcq_choices": ["A", "B", "C", "D"],
         "samples": [
@@ -370,7 +380,7 @@ class LlamaBenchmarkInstrumentedTest {
         nGpuLayers = 0,
         contextSize = LlamaBenchmark.EVAL_PROMPT_BUDGET + 1,
         nUbatch = 128,
-        loadMode = LlamacppLoadMode.NONE,
+        loadMode = LlamacppLoadMode.READ,
         mmprojPath = mmprojFile.absolutePath,
         progress = null,
         cooldown = null,
@@ -383,7 +393,7 @@ class LlamaBenchmarkInstrumentedTest {
     assertEquals(1, completions.length())
     val c = completions.getJSONObject(0)
     assertEquals("mcq_1", c.getString("id"))
-    assertFalse("failed_reason: ${c.optString("failed_reason")}", c.getBoolean("failed"))
+    assertFalse("failed_reason: ${c.optString("failed_reason")}", c.optBoolean("failed", false))
     assertTrue(listOf("A", "B", "C", "D").contains(c.getString("completion")))
     Log.i(tag, "vlm_eval MCQ result: $resultJson")
   }

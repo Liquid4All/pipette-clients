@@ -30,6 +30,9 @@
     "row#draft": {
       "temperature": 0.6
     },
+    "row#١": {
+      "temperature": 0.6
+    },
     "row-1#0": {
       "temperature": 0.6
     },
@@ -66,6 +69,9 @@
       "temperature": 0.6
     },
     "row#draft": {
+      "temperature": 0.6
+    },
+    "row#١": {
       "temperature": 0.6
     },
     "row-1#0": {
@@ -146,6 +152,13 @@
       "top_k": 64,
       "top_p": 0.95
     },
+    "row#١": {
+      "min_p": 0.05,
+      "seed": 7,
+      "temperature": 1.0,
+      "top_k": 64,
+      "top_p": 0.95
+    },
     "row-1#0": {
       "min_p": 0.05,
       "seed": 7,
@@ -201,6 +214,10 @@
     "row#draft": {
       "seed": 4294967295,
       "temperature": 0.6
+    },
+    "row#١": {
+      "seed": 4294967295,
+      "temperature": 0.6
     }
   },
   "benchmark/eval.unknown_id.json": {
@@ -232,6 +249,9 @@
       "temperature": 0.0
     },
     "row#draft": {
+      "temperature": 0.0
+    },
+    "row#١": {
       "temperature": 0.0
     }
   }

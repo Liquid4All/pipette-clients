@@ -47,7 +47,7 @@ android/Pipette/
       ModelRef.kt ModelUri.kt RuntimeFlagRef.kt SubmissionRef.kt  # plan-types mirrors
       AppSettingsStore.kt                    # DataStore preferences
       BenchmarkSync.kt BenchmarkStore.kt     # catalog sync from the server, and its store
-      BenchmarkCatalog.kt BenchmarkDefinition.kt
+      BenchmarkCatalog.kt CatalogBenchmark.kt PlanJsonBridge.kt plantypes/
       JobController.kt JobRunner.kt JobQuantFilter.kt NewJobWizard.kt ResultsGrid.kt
       ModelProvisioner.kt                    # fetches a model= coordinate before a run
       BenchmarkEngine.kt                     # engine interface (*Sync methods)
@@ -512,38 +512,20 @@ screens keep the fixed filters in `JobQuantFilter.kt` and `ModelQuantFilter.kt`.
 
 ## Benchmark Catalog
 
-`BenchmarkSync` pulls the catalog from the management server in two levels, each
-conditional on an ETag:
+`BenchmarkCatalog.kt` + `CatalogBenchmark.kt` + `plantypes/`. The catalog is the
+server's, synced whole by `BenchmarkSync` and filtered when read: each entry is a
+`CatalogBenchmark` pairing the mirror's `plantypes.BenchmarkDefinition` (eight
+`benchmark_type` kinds, the crate's tagged shape) with the entry's own text,
+which is what the engine is handed. There is no bundled catalog.
 
-1. `GET /benchmarks` returns the definitions. The sync keeps only entries that
-   parse completely.
-2. `GET /benchmarks/{id}` returns each kept benchmark with its eval samples.
-
-A failed entry never stops the sync. `FileBenchmarkStore` stores the result
-under `filesDir/Pipette/benchmarks/`. `ShellViewModel` runs the sync at launch
-and after a registration change. `AppContainer` loads the stored catalog at
-startup. The app has no bundled catalog, so the catalog is empty until the first
-sync succeeds.
-
-`BenchmarkDefinition.kt` defines `BenchmarkType` with seven kinds (by rank):
-end-to-end latency, prefill throughput, decode throughput, max memory usage,
-vision-language throughput, eval accuracy, and VLM eval accuracy.
-`BenchmarkDefinition` mirrors `pipette-ops`. Each subclass models its parameters
-and serializes to the flat, `benchmark_type`-tagged JSON that the engine and the
-server use.
-
-`BenchmarkCatalog` holds the synced list (`all`) and the New Job picker's subset
-(`selectable`):
-
-- `selectable` keeps the four ladder types (prefill, decode, end-to-end
-  latency, max memory) whose required context is under 5000 tokens. VL and eval
-  benchmarks stay in `all` and remain resolvable by id, but the picker does not
-  offer them.
-- Helpers: lookup by id, display names, type ordering, parameter labels, search,
-  per-cell context sizing, and job context sizing (default 4096, VL at least
-  8192).
-
-VL gating happens in planning, not in the catalog.
+`BenchmarkCatalog` loads the synced entries, derives the selectable rows
+(`SELECTABLE_TYPES`; the two VL kinds with no Android runner are cached but never
+selectable, and no kind outside `RUNNABLE_TYPES` runs), and answers lookup by id,
+display names, type ordering, parameter labels, and search. A historical id with
+no synced entry is rebuilt by `CatalogBenchmark.parseId` for the four ladder
+kinds. Context sizing is `BenchmarkContextSize.required` (a saturating token
+bound), with the effective job size planned from it. VL gating happens in
+planning, not the catalog.
 
 ## Job Orchestration
 
@@ -929,6 +911,17 @@ Unit tests are in `app/src/test` (about 60 classes, shared by both flavors) and
   `NewJobWizardTest`, `ResultsGridTest`
 - headless: `headless/*Test` (command parsing, verbs, caller guard, result codes)
 - readiness: `ReadinessTest`, `thermal/ThermalTest`
+
+`plantypes/ContractTest` holds the plan-types mirror (`app/src/main/java/ai/liquid/pipette/plantypes/`,
+kotlinx.serialization) to `crates/pipette-contract/fixtures`, the examples the Rust crate and the
+iOS mirror are checked against too: every example round-trips unless it holds a variant
+`android/contract-refusals.json` refuses, and the declared params, eval sampling, omitted-field
+defaults, bounds and variant coverage match the crate. The Gradle test task passes the repo root
+(`pipette.repoRoot`) and declares the fixtures as inputs. The app reads the benchmark catalog and
+writes the result payload through the mirror (`CatalogBenchmark`, `SubmissionRef`,
+`LocalStorage.writePayload`), and the kotlinEngine decodes the definition it runs with it, so
+these are the types the contract checks. Its own persisted formats (job manifests, registration,
+sync state) are app-local and still `org.json`.
 
 The [cpuset guard](#cpuset-demotion-guard) is covered by:
 

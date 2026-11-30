@@ -29,6 +29,7 @@ use crate::{completions, server, tokenizer};
 
 pub(super) fn run(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     venv_python: &ResolvedMlxPython,
     model_dir: &ResolvedMlxModel,
     readiness_gate: ReadinessGate,
@@ -68,6 +69,7 @@ pub(super) fn run(
     observer.outside(|| mlx_server.wait_ready(server::READY_TIMEOUT, ready))?;
     let result = measure(
         benchmark,
+        reps,
         readiness_gate,
         observer,
         &http,
@@ -84,6 +86,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     readiness_gate: ReadinessGate,
     observer: MeasurementObserver<'_>,
     http: &HttpClient,
@@ -92,7 +95,7 @@ fn measure(
 ) -> anyhow::Result<BenchmarkResultData> {
     measurement::end_to_end(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -136,6 +139,7 @@ mod tests {
         let observer = MeasurementObserver::QUIET;
         let result = measure(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             &|| Ok(()),
             observer,
             &HttpClient::loopback("pipette", Duration::from_secs(5))?,
@@ -149,7 +153,10 @@ mod tests {
             ),
             "{result:?}"
         );
-        assert_eq!(completions.calls(), measurement::REPS + 1);
+        assert_eq!(
+            completions.calls(),
+            pipette_plan_types::DEFAULT_REPS.get() + 1
+        );
         Ok(())
     }
 }

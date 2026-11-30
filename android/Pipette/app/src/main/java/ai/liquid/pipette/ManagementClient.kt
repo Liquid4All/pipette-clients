@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.PlanClientId
 import android.net.Uri
 import android.util.Log
 import java.net.HttpURLConnection
@@ -9,17 +10,25 @@ import java.net.URL
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Thrown for a non-2xx management-server response; carries the HTTP status so callers can map specific codes (e.g. a 401/403 pre-auth-key verdict on
  * registration) to friendly messages. Mirrors iOS `ManagementClientError.httpStatus`.
+ *
+ * The message names the status only. [responseBody] stays a property for callers that handle it deliberately, because the body is server controlled
+ * text: embedding it in the message puts an unbounded, unescaped string into every log line that prints the exception.
  */
-class ManagementClientException(val statusCode: Int, val responseBody: String) :
-  IllegalStateException(
-    if (responseBody.isBlank()) "Management server returned HTTP $statusCode" else "Management server returned HTTP $statusCode: $responseBody"
-  )
+class ManagementClientException(val statusCode: Int, val responseBody: String) : IllegalStateException("Management server returned HTTP $statusCode")
 
 // Allow room for the base64 representation of a 2 MiB logo and the JSON envelope.
 private const val FAMILY_LOGO_RESPONSE_LIMIT = 4 * 1024 * 1024
@@ -68,13 +77,13 @@ class ManagementClient(private val secrets: Secrets) {
    * Fetch the benchmark catalog (definitions only — no eval samples), ETag-conditional. The `GET /benchmarks` endpoints are public — no client id or
    * signature — so this needs no registration.
    */
-  fun fetchBenchmarks(serverUrl: String, ifNoneMatch: String?): ConditionalGet = conditionalGet(serverUrl, "/benchmarks", ifNoneMatch)
+  suspend fun fetchBenchmarks(serverUrl: String, ifNoneMatch: String?): ConditionalGet = conditionalGet(serverUrl, "/benchmarks", ifNoneMatch)
 
   /**
    * Fetch a single benchmark by id, ETag-conditional. Unlike the list, the per-id response includes the eval `samples`, so every benchmark must be
    * fetched individually to be fully hydrated. Public — no auth.
    */
-  fun fetchBenchmark(serverUrl: String, benchmarkId: String, ifNoneMatch: String?): ConditionalGet =
+  suspend fun fetchBenchmark(serverUrl: String, benchmarkId: String, ifNoneMatch: String?): ConditionalGet =
     // Percent-encode the id as a single path segment — ids come from server JSON, so an id with reserved characters must not reshape the URL path.
     conditionalGet(serverUrl, "/benchmarks/${Uri.encode(benchmarkId)}", ifNoneMatch)
 
@@ -90,7 +99,13 @@ class ManagementClient(private val secrets: Secrets) {
     val body = registerBody(organization, contactEmail, clientDetails, publicKeyHex, preauthKey, profile)
     val response = request(serverUrl, "/clients/register", "POST", null, body.toString())
     val json = JSONObject(response)
-    return RegistrationResult(clientId = json.getString("client_id"), status = json.getString("status"))
+    val clientId = json.getString("client_id")
+    // Validated before it persists or prints, and the normalized value is what returns: the typed rule rust-trims, so persisting the raw string
+    // would store an id that signs for a client the server does not know. Bundle decode already stores the normalized form.
+    val normalized =
+      runCatching { PlanClientId.of(clientId).value }
+        .getOrElse { throw IllegalStateException("Management server returned a registration response with an unusable client_id") }
+    return RegistrationResult(clientId = normalized, status = json.getString("status"))
   }
 
   /**
@@ -201,7 +216,7 @@ class ManagementClient(private val secrets: Secrets) {
     }
 
     val status = connection.responseCode
-    val success = status in 200..299
+    val success = status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE
     val stream = if (success) connection.inputStream else connection.errorStream
     val text =
       try {
@@ -224,27 +239,37 @@ class ManagementClient(private val secrets: Secrets) {
    * Unauthenticated `GET` that honors `If-None-Match`: sends the last-seen [ifNoneMatch] etag, and a `304` returns a [ConditionalGet] with a null
    * body so the caller keeps its cached copy. Used for the public `/benchmarks` endpoints. Kept separate from [request] because that helper treats a
    * `304` as a non-success status and throws.
+   *
+   * The blocking read runs on the caller's thread; cancelling the coroutine disconnects the connection, which is what actually interrupts a blocked
+   * socket read (thread interruption does not). A failure after cancellation is dropped with the coroutine.
    */
-  private fun conditionalGet(serverUrl: String, path: String, ifNoneMatch: String?): ConditionalGet {
-    val connection = URL(endpoint(serverUrl, path)).openConnection() as HttpURLConnection
-    connection.requestMethod = "GET"
-    connection.connectTimeout = 15_000
-    connection.readTimeout = 120_000
-    connection.setRequestProperty("Accept", "application/json")
-    connection.setRequestProperty("User-Agent", "pipette-android")
-    if (ifNoneMatch != null) connection.setRequestProperty("If-None-Match", ifNoneMatch)
-
-    val status = connection.responseCode
-    val etag = connection.getHeaderField("ETag")
-    if (status == HttpURLConnection.HTTP_NOT_MODIFIED) return ConditionalGet(body = null, etag = etag)
-
-    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-    val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-    if (status !in 200..299) {
-      throw IllegalStateException(if (text.isBlank()) "Management server returned HTTP $status" else "Management server returned HTTP $status: $text")
+  @Suppress("TooGenericExceptionCaught")
+  private suspend fun conditionalGet(serverUrl: String, path: String, ifNoneMatch: String?): ConditionalGet =
+    withContext(Dispatchers.IO) {
+      val url = URL(endpoint(serverUrl, path))
+      suspendCancellableCoroutine { continuation ->
+        if (!continuation.isActive) return@suspendCancellableCoroutine
+        val cancelled = AtomicBoolean(false)
+        var connection: HttpURLConnection? = null
+        try {
+          val opened = url.openConnection() as HttpURLConnection
+          connection = opened
+          continuation.invokeOnCancellation {
+            cancelled.set(true)
+            Dispatchers.IO.dispatch(EmptyCoroutineContext) { runCatching { opened.disconnect() } }
+          }
+          if (cancelled.get() || !continuation.isActive) {
+            runCatching { opened.disconnect() }
+            return@suspendCancellableCoroutine
+          }
+          val result = executeConditionalGet(opened, ifNoneMatch, cancelled)
+          if (continuation.isActive) continuation.resume(result)
+        } catch (error: Exception) {
+          connection?.let { runCatching { it.disconnect() } }
+          if (continuation.isActive) continuation.resumeWithException(error)
+        }
+      }
     }
-    return ConditionalGet(body = text, etag = etag)
-  }
 }
 
 /**
@@ -315,28 +340,86 @@ internal fun generateNonce(): String {
 }
 
 /**
+ * Name the failing part of a URL [URI] refused: a value with an authority whose path the parser rejects carries an illegal character there, and
+ * calling that a missing host sends the operator to fix the wrong segment.
+ */
+private fun unparsableUrlRefusal(trimmed: String): String =
+  when {
+    !trimmed.startsWith("http", ignoreCase = true) -> "server_url is not a usable URL"
+    trimmed.substringAfter("://", "").substringBefore('/').isBlank() -> "server_url must name a host"
+    else -> "server_url contains characters a URL cannot carry"
+  }
+
+private const val MAX_PORT = 65_535
+
+private fun hasOutOfRangePort(parsed: URI): Boolean {
+  val authority = parsed.rawAuthority
+  val colon = authority?.lastIndexOf(':') ?: -1
+  return when {
+    parsed.port != -1 -> parsed.port !in 1..MAX_PORT
+    authority == null || colon <= 0 || colon < authority.lastIndexOf(']') -> false
+    else -> {
+      val portText = authority.substring(colon + 1)
+      portText.isEmpty() || (portText.all(Char::isDigit) && portText.toIntOrNull()?.let { it in 1..MAX_PORT } != true)
+    }
+  }
+}
+
+/**
+ * Why [serverUrl] cannot be a management server base, or null when it can. Names the rule only, never the value: a URL shaped value can carry a
+ * credential in its userinfo, and every part of it stays out of refusal text for that reason.
+ *
+ * The one check every boundary shares: the headless parser refuses with it as a usage error, [endpoint] refuses with it before any request, and the
+ * identity bundle refuses with it at import. Parsing rather than prefix matching, so an empty host, a query, a fragment, and userinfo all refuse here
+ * instead of reaching the wire. The scheme match is case-insensitive, as URI schemes are.
+ */
+@Suppress("SwallowedException") // converted to refusal text; the parser exception must not quote the value it refused
+internal fun serverUrlRefusal(serverUrl: String): String? {
+  val trimmed = serverUrl.trim().trimEnd('/')
+  val parsed =
+    try {
+      URI(trimmed)
+    } catch (error: URISyntaxException) {
+      return unparsableUrlRefusal(trimmed)
+    }
+  val scheme = parsed.scheme?.lowercase()
+  return when {
+    scheme != "http" && scheme != "https" -> "server_url must use http or https"
+    parsed.userInfo != null -> "server_url must not carry userinfo"
+    hasOutOfRangePort(parsed) -> "server_url port must be between 1 and 65535"
+    parsed.host.isNullOrBlank() -> "server_url must name a host"
+    parsed.query != null || parsed.fragment != null -> "server_url must not carry a query or fragment"
+    // The two checks [endpoint] applies, folded in so no boundary accepts a value the wire later refuses: printable ASCII only, and no dot
+    // segment in the path.
+    !trimmed.all { it in '!'..'~' } -> "server_url must be printable ASCII"
+    (parsed.path ?: "").split('/').any { it == "." || it == ".." } -> "server_url must not carry dot segments"
+    else -> null
+  }
+}
+
+/**
  * Assemble an absolute endpoint URL, rejecting any server URL that would not reach the wire verbatim.
  *
- * [HttpURLConnection] is OkHttp-backed and canonicalizes the target it sends — percent-encoding characters that are not legal in a URL and resolving
- * `.`/`..` segments — while [requestTarget] reads the path back off the parsed URL as written. A server URL needing either rewrite would sign one
+ * [HttpURLConnection] is OkHttp-backed and canonicalizes the target it sends, percent-encoding characters that are not legal in a URL and resolving
+ * `.`/`..` segments, while [requestTarget] reads the path back off the parsed URL as written. A server URL needing either rewrite would sign one
  * target and transmit another, 401ing every authenticated request, so it fails here instead. Three complementary guards cover what OkHttp rewrites:
  * printable-ASCII catches spaces, control characters, and non-ASCII ([URI] permits non-ASCII by documented deviation from RFC 2396, so it cannot);
- * [URI] catches the remaining illegal punctuation (`<`, `>`, `{`, `}`, `|`, `\`, `^`, `"`); and the dot-segment check reads the *decoded* path,
- * because OkHttp resolves `%2e%2e` as `..` too.
+ * [URI] catches the remaining illegal punctuation (`<`, `>`, `{`, `}`, `|`, `\`, `^`, `"`); and the dot-segment check inspects the path segments
+ * (`parsed.path`), which `java.net.URI` decodes before returning.
  */
 internal fun endpoint(serverUrl: String, path: String): String {
   val trimmed = serverUrl.trim().trimEnd('/')
-  require(trimmed.startsWith("http://") || trimmed.startsWith("https://")) { "Invalid management server URL: $serverUrl" }
+  require(serverUrlRefusal(trimmed) == null) { "Invalid management server URL" }
   val endpoint = trimmed + path
-  // `'!'..'~'` is printable ASCII minus the space — the only characters that survive to the wire unescaped.
-  require(endpoint.all { it in '!'..'~' }) { "Invalid management server URL: $serverUrl" }
+  // `'!'..'~'` is printable ASCII minus the space, the only characters that survive to the wire unescaped.
+  require(endpoint.all { it in '!'..'~' }) { "Invalid management server URL" }
   val parsed =
     try {
       URI(endpoint)
     } catch (error: URISyntaxException) {
-      throw IllegalArgumentException("Invalid management server URL: $serverUrl", error)
+      throw IllegalArgumentException("Invalid management server URL", error)
     }
-  require((parsed.path ?: "").split('/').none { it == "." || it == ".." }) { "Invalid management server URL: $serverUrl" }
+  require((parsed.path ?: "").split('/').none { it == "." || it == ".." }) { "Invalid management server URL" }
   return endpoint
 }
 
@@ -346,12 +429,18 @@ internal fun endpoint(serverUrl: String, path: String): String {
  */
 internal fun URL.requestTarget(): String = if (query == null) path else "$path?$query"
 
+/**
+ * Serializes identity writes process wide: registration promotes a pending key while reset deletes and imports stage, and two writers interleaving
+ * those steps orphan server identities. Headless dispatched acts and the setup flow share this lock.
+ */
+internal object IdentityWriteLock
+
 class RegistrationService(
   private val storage: LocalStorage,
   private val secrets: Secrets,
   private val client: ManagementClient,
   /** The device fields and capability flags to register with. See [registerBody]. */
-  private val profile: () -> JSONObject,
+  private val profile: (DeviceLabels) -> JSONObject,
   private val analytics: Analytics = NoOpAnalytics,
 ) {
   fun register(
@@ -362,7 +451,36 @@ class RegistrationService(
     clerkUserId: String? = null,
     clerkSessionId: String? = null,
     clerkPrimaryEmail: String? = null,
+    clientDetails: String = DeviceInfo.modelName(),
+    labels: DeviceLabels? = null,
+  ): ManagementClient.RegistrationResult =
+    synchronized(IdentityWriteLock) {
+      registerLocked(serverUrl, organization, contactEmail, preauthKey, clerkUserId, clerkSessionId, clerkPrimaryEmail, clientDetails, labels)
+    }
+
+  @Suppress("LongParameterList") // mirrors register; splitting would scatter one locked operation
+  private fun registerLocked(
+    serverUrl: String,
+    organization: String,
+    contactEmail: String,
+    preauthKey: String?,
+    clerkUserId: String?,
+    clerkSessionId: String?,
+    clerkPrimaryEmail: String?,
+    clientDetails: String,
+    labels: DeviceLabels? = null,
   ): ManagementClient.RegistrationResult {
+    // Rechecked under the lock, inside the dispatched work: a snapshot taken at gather time cannot see a registration that landed while queued.
+    check(!secrets.hasPrivateKey() && !storage.isRegistered()) { "This device is already registered" }
+    val storedLabels =
+      if (labels == null) runCatchingNonError { storage.loadDeviceLabels() }.getOrDefault(DeviceLabels()) else storage.loadDeviceLabels()
+    val effectiveLabels =
+      if (labels == null) storedLabels
+      else
+        DeviceLabels(
+          deviceName = labels.deviceName ?: storedLabels.deviceName,
+          deviceFormFactor = labels.deviceFormFactor ?: storedLabels.deviceFormFactor,
+        )
     val publicKeyHex = secrets.generatePendingSigningKeyPair()
     val result =
       try {
@@ -370,9 +488,9 @@ class RegistrationService(
           serverUrl = serverUrl,
           organization = organization,
           contactEmail = contactEmail,
-          clientDetails = DeviceInfo.modelName(),
+          clientDetails = clientDetails,
           publicKeyHex = publicKeyHex,
-          profile = profile(),
+          profile = profile(effectiveLabels),
           preauthKey = preauthKey,
         )
       } catch (error: Throwable) {
@@ -395,7 +513,7 @@ class RegistrationService(
     }
 
     // Link the Clerk identity locally at registration time (Clerk is never sent
-    // to the mgmt server — registration is Ed25519-signed, identical to iOS).
+    // to the mgmt server: registration is Ed25519-signed, identical to iOS).
     val base =
       RegistrationData(
         clientId = result.clientId,
@@ -413,6 +531,13 @@ class RegistrationService(
       }
     storage.saveRegistration(data)
     Log.i("Registration", "client registered: clientId=${result.clientId} status=${result.status}")
+    // Labels merge here, under the same lock and thread as the identity write: merged in the caller, the write and the registration were
+    // separate lock holds with a reset or import free to land between them.
+    // Contained: the identity has landed, so an unreadable label file must not report the registration as failed.
+    if (labels != null) {
+      // Wholly contained, reads and writes: nothing after the identity lands may report the registration as failed.
+      runCatchingNonError { storage.saveDeviceLabels(effectiveLabels) }
+    }
     // From here on every event attributes to the server-assigned device id. Deliberately no
     // email / organization / Clerk identity: the management server already holds those, and
     // PostHog has no need for them.
@@ -420,4 +545,29 @@ class RegistrationService(
     analytics.capture(AnalyticsEvents.DEVICE_REGISTERED, mapOf(AnalyticsEvents.STATUS to result.status))
     return result
   }
+}
+
+private const val CONNECT_TIMEOUT_MS = 15_000
+private const val READ_TIMEOUT_MS = 120_000
+
+private fun executeConditionalGet(connection: HttpURLConnection, ifNoneMatch: String?, cancelled: AtomicBoolean): ManagementClient.ConditionalGet {
+  connection.requestMethod = "GET"
+  connection.connectTimeout = CONNECT_TIMEOUT_MS
+  connection.readTimeout = READ_TIMEOUT_MS
+  connection.setRequestProperty("Accept", "application/json")
+  connection.setRequestProperty("User-Agent", "pipette-android")
+  if (ifNoneMatch != null) connection.setRequestProperty("If-None-Match", ifNoneMatch)
+  if (cancelled.get()) throw CancellationException("Request cancelled")
+
+  val status = connection.responseCode
+  val etag = connection.getHeaderField("ETag")
+  if (status == HttpURLConnection.HTTP_NOT_MODIFIED) return ManagementClient.ConditionalGet(body = null, etag = etag)
+
+  val stream =
+    if (status >= HttpURLConnection.HTTP_OK && status < HttpURLConnection.HTTP_MULT_CHOICE) connection.inputStream else connection.errorStream
+  val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+  if (status < HttpURLConnection.HTTP_OK || status >= HttpURLConnection.HTTP_MULT_CHOICE) {
+    throw ManagementClientException(status, text)
+  }
+  return ManagementClient.ConditionalGet(body = text, etag = etag)
 }

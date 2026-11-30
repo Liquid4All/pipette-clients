@@ -445,6 +445,7 @@ fn vlm_eval_digest_view(req: &RunRequest) -> anyhow::Result<Value> {
 
     let vlm = req.benchmark.as_vlm_eval().map_err(anyhow::Error::from)?;
     let stripped = RunRequest {
+        reps: req.reps,
         runtime: req.runtime.clone(),
         model: pipette_plan_types::DeclaredBound {
             // Only `declared` is serialized; `bound` fills the struct.
@@ -496,6 +497,8 @@ fn resume_relevant_benchmark_flags(flags: &Option<BenchmarkFlags>) -> Option<Ben
         benchmark_type: _,
         http_timeout_seconds: _,
         attempt_timeout_seconds: _,
+        // Only timing cells take a count; an eval cell refuses one.
+        repetitions: _,
         _bench_timeout_obsolete: _,
         _doomloop_obsolete: _,
         readiness,
@@ -1262,6 +1265,7 @@ mod tests {
         let rt = runtime()?;
         let m = model()?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: pipette_plan_types::DeclaredBound::already_bound(rt),
             model: pipette_plan_types::DeclaredBound::already_bound(m),
             runtime_flags: None,

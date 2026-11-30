@@ -324,20 +324,63 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun resolveModelPathFallsBackByFilenameButRefusesAmbiguousMatches() {
-    val modelsDir = File("/tmp/pipette-model-ambiguous-test-${System.nanoTime()}/models")
-    val first = File(modelsDir, "repo-a/shared.gguf")
-    val second = File(modelsDir, "repo-b/shared.gguf")
-    val unique = File(modelsDir, "repo-a/unique.gguf")
-    first.parentFile!!.mkdirs()
-    second.parentFile!!.mkdirs()
-    first.writeText("a")
-    second.writeText("b")
-    unique.writeText("unique")
+  fun resolveModelPathTreatsAZeroByteFileAsAbsent() {
+    val modelsDir = File("/tmp/pipette-model-empty-test-${System.nanoTime()}/models")
+    try {
+      val file = File(modelsDir, "LiquidAI/LFM2.5-350M-GGUF/empty.gguf")
+      file.parentFile!!.mkdirs()
+      file.createNewFile()
 
-    assertNull(LocalStorage.resolveModelPath("/old/path/models/repo-c/shared.gguf", modelsDir))
-    assertEquals(unique.absolutePath, LocalStorage.resolveModelPath("/old/path/models/repo-c/unique.gguf", modelsDir))
-    modelsDir.parentFile!!.deleteRecursively()
+      assertNull(LocalStorage.resolveModelPath("/old/container/Pipette/models/LiquidAI/LFM2.5-350M-GGUF/empty.gguf", modelsDir))
+    } finally {
+      modelsDir.parentFile!!.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun resolveModelPathKeepsModelsTailKeysInTheirRepoAndRefusesAmbiguousBareNames() {
+    val modelsDir = File("/tmp/pipette-model-ambiguous-test-${System.nanoTime()}/models")
+    try {
+      val first = File(modelsDir, "repo-a/shared.gguf")
+      val second = File(modelsDir, "repo-b/shared.gguf")
+      val unique = File(modelsDir, "repo-a/unique.gguf")
+      first.parentFile!!.mkdirs()
+      second.parentFile!!.mkdirs()
+      first.writeText("a")
+      second.writeText("b")
+      unique.writeText("unique")
+
+      assertNull(LocalStorage.resolveModelPath("/old/path/models/repo-c/shared.gguf", modelsDir))
+      assertNull(LocalStorage.resolveModelPath("/old/path/models/repo-c/unique.gguf", modelsDir))
+      assertNull(LocalStorage.resolveModelPath("shared.gguf", modelsDir))
+      assertEquals(unique.absolutePath, LocalStorage.resolveModelPath("unique.gguf", modelsDir))
+    } finally {
+      modelsDir.parentFile!!.deleteRecursively()
+    }
+  }
+
+  /** A relative key names its own repo: it resolves there, and never to another repo copy of the same filename. */
+  @Test
+  fun resolveModelPathKeepsRelativeKeysInsideTheirOwnRepo() {
+    val modelsDir = File("/tmp/pipette-model-relative-test-${System.nanoTime()}/models")
+    try {
+      val first = File(modelsDir, "repo-a/shared.gguf")
+      val second = File(modelsDir, "repo-b/shared.gguf")
+      first.parentFile!!.mkdirs()
+      second.parentFile!!.mkdirs()
+      first.writeText("a")
+      second.writeText("b")
+
+      assertEquals(second.absolutePath, LocalStorage.resolveModelPath("repo-b/shared.gguf", modelsDir))
+      assertNull(LocalStorage.resolveModelPath("repo-c/shared.gguf", modelsDir))
+      assertNull(LocalStorage.resolveModelPath("repo-a/../repo-b/shared.gguf", modelsDir))
+
+      val outside = File(modelsDir.parentFile, "outside.gguf")
+      outside.writeText("outside")
+      assertNull(LocalStorage.resolveModelPath("../outside.gguf", modelsDir))
+    } finally {
+      modelsDir.parentFile!!.deleteRecursively()
+    }
   }
 
   @Test
@@ -494,19 +537,19 @@ class ExampleUnitTest {
   @Test
   fun perCellContextMatchesBenchmarkShape() {
     val decode = BenchmarkCatalog.byId("decode_throughput_512_100")!!
-    assertEquals(612, BenchmarkContextSize.perCell(decode.benchmarkType, decode.rawJson))
+    assertEquals(612, BenchmarkContextSize.perCell(decode.definition))
 
     val memory = BenchmarkCatalog.byId("max_memory_usage_512")!!
-    assertEquals(513, BenchmarkContextSize.perCell(memory.benchmarkType, memory.rawJson))
+    assertEquals(513, BenchmarkContextSize.perCell(memory.definition))
 
     val vl = BenchmarkCatalog.byId("vl_throughput_256x256_32_128")!!
-    assertEquals(8192, BenchmarkContextSize.perCell(vl.benchmarkType, vl.rawJson))
+    assertEquals(8192, BenchmarkContextSize.perCell(vl.definition))
   }
 
   private fun testModel(name: String, hfRepo: String? = null, displayName: String? = null, modelId: String? = null): ModelFile =
     ModelFile(name = name, path = "/tmp/$name", sizeBytes = 1, hfRepo = hfRepo, displayName = displayName, modelId = modelId)
 
-  private fun testCell(id: String, benchmark: BenchmarkDefinition, status: CellRunStatus, modelPath: String = "/tmp/model.gguf"): JobCell =
+  private fun testCell(id: String, benchmark: CatalogBenchmark, status: CellRunStatus, modelPath: String = "/tmp/model.gguf"): JobCell =
     JobCell(
       cellId = id,
       benchmarkId = benchmark.benchmarkId.value,

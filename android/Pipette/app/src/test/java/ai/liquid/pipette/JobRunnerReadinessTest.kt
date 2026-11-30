@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.fakes.CatalogBenchmarks
 import ai.liquid.pipette.fakes.FakeBenchmarkEngine
 import ai.liquid.pipette.fakes.FakeJobStore
 import ai.liquid.pipette.fakes.FakeReadinessGate
@@ -37,7 +38,7 @@ class JobRunnerReadinessTest {
     startNewJob(
       models = listOf(ModelFile(name = "m", path = "/m/model.gguf", sizeBytes = 1, hfRepo = null)),
       mmprojFiles = emptyList(),
-      benchmarks = listOf(BenchmarkDefinition.PrefillThroughput(BenchmarkId.parse("prefill_throughput_512"), 512)),
+      benchmarks = listOf(CatalogBenchmarks.prefill("prefill_throughput_512", 512)),
       selectedMmprojPaths = emptySet(),
       nGpuLayers = 99,
       contextSize = 4096,

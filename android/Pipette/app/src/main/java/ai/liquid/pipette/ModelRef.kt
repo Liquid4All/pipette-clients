@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkType
 import org.json.JSONObject
 
 /**
@@ -148,7 +149,9 @@ data class ModelFlags(val enableThinking: Boolean? = null, val reasoningEffort: 
       BenchmarkType.DECODE_THROUGHPUT,
       BenchmarkType.END_TO_END_LATENCY,
       BenchmarkType.MAX_MEMORY_USAGE,
-      BenchmarkType.VL_THROUGHPUT -> null
+      BenchmarkType.VL_THROUGHPUT,
+      BenchmarkType.VL_MAX_MEMORY,
+      BenchmarkType.VL_SPEC_DECODE -> null
     }
 }
 
@@ -279,17 +282,5 @@ value class ClientId private constructor(val value: String) {
     fun parse(raw: String): ClientId = if (raw.isNotEmpty()) ClientId(raw) else throw PlanTypeError("client id must not be empty")
 
     fun parseOrNull(raw: String): ClientId? = if (raw.isNotEmpty()) ClientId(raw) else null
-  }
-}
-
-/** Opaque, non-empty benchmark identifier. Mirrors plan-types `BenchmarkId`. */
-@JvmInline
-value class BenchmarkId private constructor(val value: String) {
-  override fun toString(): String = value
-
-  companion object {
-    fun parse(raw: String): BenchmarkId = if (raw.isNotEmpty()) BenchmarkId(raw) else throw PlanTypeError("benchmark id must not be empty")
-
-    fun parseOrNull(raw: String): BenchmarkId? = if (raw.isNotEmpty()) BenchmarkId(raw) else null
   }
 }

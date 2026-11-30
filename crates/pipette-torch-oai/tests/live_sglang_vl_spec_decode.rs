@@ -159,6 +159,7 @@ fn a_live_corpus_traversal_on_sglang() -> anyhow::Result<()> {
     }))?;
 
     let req = RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(runtime),
         model: DeclaredBound::already_bound(model),
         runtime_flags: Some(runtime_flags),
