@@ -1,9 +1,14 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.DeviceFormFactor
+import ai.liquid.pipette.plantypes.NonEmptyTrimmedString
+import ai.liquid.pipette.plantypes.PlanJson
+import ai.liquid.pipette.plantypes.rustTrim
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -278,6 +283,31 @@ data class RegistrationData(
   }
 }
 
+/**
+ * Operator overrides for the auto-detected device identity (`device_name`, `device_form_factor`), set via `verb=auth-set-device` and persisted in
+ * [LocalStorage]. Mirrors `ios/Pipette/Pipette/Identity/DeviceLabels.swift` and `pipette-cli`'s `identity/device.json`.
+ */
+data class DeviceLabels(val deviceName: String? = null, val deviceFormFactor: DeviceFormFactor? = null) {
+  fun toJson(): JSONObject =
+    JSONObject()
+      .putOptString("device_name", deviceName)
+      .putOptString(
+        "device_form_factor",
+        deviceFormFactor?.let { (PlanJson.encodeToJsonElement(DeviceFormFactor.serializer(), it) as? JsonPrimitive)?.content },
+      )
+
+  companion object {
+    fun fromJson(json: JSONObject): DeviceLabels {
+      // Normalized with the consumer rule, not Kotlin trim: `deviceIdentity` feeds the name to `NonEmptyTrimmedString`, whose rustTrim strips a
+      // different set, so a label Kotlin trim keeps (a lone U+0085) would otherwise persist here and throw at the next payload write.
+      val name = json.optNullableString("device_name")?.let { runCatching { NonEmptyTrimmedString.of(it).value }.getOrNull() }
+      val formFactorWire = json.optNullableString("device_form_factor")?.let { rustTrim(it).lowercase() }
+      val formFactor = formFactorWire?.let { wire -> DeviceFormFactor.entries.firstOrNull { it.name.equals(wire, ignoreCase = true) } }
+      return DeviceLabels(deviceName = name, deviceFormFactor = formFactor)
+    }
+  }
+}
+
 data class CellSubmissionRecord(val status: String, val serverJobId: String?, val submittedAt: String?, val errors: List<String>) {
   fun toJson(): JSONObject =
     JSONObject()
@@ -294,9 +324,9 @@ data class CellSubmissionRecord(val status: String, val serverJobId: String?, va
     fun fromJson(json: JSONObject): CellSubmissionRecord {
       val errorsJson = json.optJSONArray("errors") ?: JSONArray()
       return CellSubmissionRecord(
-        status = json.optString("status"),
-        serverJobId = json.optNullableString("server_job_id"),
-        submittedAt = json.optNullableString("submitted_at"),
+        status = (json.opt("status") as? String).orEmpty(),
+        serverJobId = (json.opt("server_job_id") as? String)?.takeIf { it.isNotBlank() },
+        submittedAt = (json.opt("submitted_at") as? String)?.takeIf { it.isNotEmpty() },
         errors = List(errorsJson.length()) { errorsJson.optString(it) },
       )
     }

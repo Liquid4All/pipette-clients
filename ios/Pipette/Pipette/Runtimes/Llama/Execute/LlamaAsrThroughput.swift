@@ -59,6 +59,7 @@ nonisolated extension LlamaExecute {
                                           calibrate: true, observer: observer) { aud, calibrated in
                 try await asrThroughput(benchmark, cell, aud, clipPath: clip,
                                         calibrated: calibrated, pinned: pinned,
+                                        reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
                                         readinessGate: readinessGate, observer: observer)
             }
         }
@@ -70,7 +71,7 @@ nonisolated extension LlamaExecute {
     /// Apart from the load so tests run it on a hand-built `AudioInference`.
     static func asrThroughput(
         _ benchmark: AsrThroughputBenchmark, _ cell: AsrCell, _ aud: AudioInference,
-        clipPath: String, calibrated: Int?, pinned: Bool,
+        clipPath: String, calibrated: Int?, pinned: Bool, reps: Int,
         readinessGate: ReadinessGate, observer: MeasurementObserver
     ) async throws -> (BenchmarkResultData, AsrAudioTokensSource) {
         let userText = try await asrUserText(aud, cell)
@@ -79,7 +80,7 @@ nonisolated extension LlamaExecute {
         let clock = ContinuousClock()
         var source: AsrAudioTokensSource?
         let resultData = try await BenchmarkMeasurement.asrThroughput(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .once, ctx: aud,
             attempt: { aud in
                 aud.resetContext()

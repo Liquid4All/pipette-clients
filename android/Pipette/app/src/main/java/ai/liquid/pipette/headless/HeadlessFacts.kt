@@ -2,8 +2,10 @@ package ai.liquid.pipette.headless
 
 import ai.liquid.pipette.AppContainer
 import ai.liquid.pipette.BenchmarkCatalog
+import ai.liquid.pipette.BenchmarkSync
 import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.CompletedResultsCsvExporter
+import ai.liquid.pipette.HfToken
 import ai.liquid.pipette.JobCell
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.LocalStorage
@@ -52,7 +54,8 @@ object HeadlessFacts {
     // Skipped when either half is absent, so the refusal names the missing half rather than reporting whatever a request signed with nothing failed
     // with. Both halves are needed to sign: iOS composes the same pair in `mgmtSession` before it calls the endpoint.
     val fetched =
-      if (query.verb.needsNetwork && registration != null && privateKeyHex != null) fetchProfile(container.managementClient, registration) else null
+      if (query.verb.needsProfileFetch && registration != null && privateKeyHex != null) fetchProfile(container.managementClient, registration)
+      else null
     return HeadlessInspect.Facts(
       buildVersion = buildVersion,
       packageName = packageName,
@@ -70,9 +73,22 @@ object HeadlessFacts {
       registration = registration,
       privateKeyHex = privateKeyHex,
       privateKeyUnreadable = privateKeyHex == null && query.verb.readsIdentity && container.secrets.hasUnreadablePrivateKey(),
-      hfToken = if (query.verb.readsIdentity) container.secrets.loadHfToken() else null,
+      // Only export consumes the token. Loading it for every identity verb would widen its exposure (this record prints in failing assertions)
+      // for verbs that never read it.
+      hfToken = if (query.verb == HeadlessVerb.AUTH_EXPORT) container.secrets.loadHfToken()?.let { HfToken(it) } else null,
       profile = fetched?.getOrNull(),
       profileFailure = fetched?.exceptionOrNull()?.let(HeadlessAct::reason),
+      unsubmittedResults =
+        if (query.verb == HeadlessVerb.AUTH_RESET) {
+          // Locally seeded results never upload, so they must not hold a reset hostage to a sync that will never drain them.
+          storage.unsubmittedResultCountOnDevice(
+            manifests,
+            BenchmarkSync.localBenchmarkIds(container.benchmarkStore) { message -> android.util.Log.i("BenchmarkSync", message) },
+          )
+        } else {
+          0
+        },
+      remoteBenchmarkCount = if (query.verb == HeadlessVerb.AUTH_RESET) BenchmarkSync.remoteDefinitions(container.benchmarkStore).size else 0,
     )
   }
 
@@ -152,12 +168,13 @@ object HeadlessFacts {
       manifest.cells
         .filter { isReportable(it, stored) }
         .map { cell ->
-          val metric = CompletedResultsCsvExporter.metric(cell, payloads[cell.cellId])
+          val payload = payloads[cell.cellId]
+          val metric = CompletedResultsCsvExporter.metric(cell, payload)
           HeadlessInspect.Result(
             jobId = manifest.jobId,
             cellId = cell.cellId,
             benchmarkId = cell.benchmarkId,
-            benchmarkType = CompletedResultsCsvExporter.benchmarkType(cell),
+            benchmarkType = CompletedResultsCsvExporter.benchmarkType(cell, payload),
             modelName = cell.modelName,
             // `quantLabel` answers an unparseable filename with the string "unknown" rather than null, which the CSV wants as a cell value. Here the
             // key is omitted instead, matching how `model` treats a file with no quant: `quant=unknown` reads as a quantization by that name.

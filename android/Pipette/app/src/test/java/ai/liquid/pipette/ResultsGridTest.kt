@@ -112,6 +112,20 @@ class ResultsGridTest {
     assertTrue(ResultsGrid.modelDisplayName(pinned).endsWith("(@abc123)"))
   }
 
+  @Test
+  fun benchmarkTypePrefersRecordedPayloadOverIdPrefix() {
+    val customCell =
+      JobCell(
+        benchmarkId = "mmlu_pro_sub_20",
+        benchmarkType = null,
+        modelPath = "/models/LFM2.5-350M-Q4_0.gguf",
+        modelName = "LFM2.5-350M-Q4_0.gguf",
+        runStatus = CellRunStatus.COMPLETED,
+      )
+    val payload = JSONObject().put("benchmark_type", "eval")
+    assertEquals("eval", CompletedResultsCsvExporter.benchmarkType(customCell, payload))
+  }
+
   private fun cell(benchmarkId: String, type: String) =
     JobCell(
       benchmarkId = benchmarkId,

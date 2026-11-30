@@ -1,5 +1,6 @@
 package ai.liquid.pipette.llama
 
+import ai.liquid.pipette.plantypes.BenchmarkEvalCompletionStopReason
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

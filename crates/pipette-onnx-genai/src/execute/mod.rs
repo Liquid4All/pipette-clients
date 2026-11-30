@@ -44,6 +44,7 @@ pub fn run(
             let (install, model) = bind(req)?;
             prefill_throughput::run(
                 benchmark,
+                req.reps,
                 &install,
                 &model,
                 timeout,
@@ -57,6 +58,7 @@ pub fn run(
             let (install, model) = bind(req)?;
             decode_throughput::run(
                 benchmark,
+                req.reps,
                 &install,
                 &model,
                 timeout,
@@ -70,6 +72,7 @@ pub fn run(
             let (install, model) = bind(req)?;
             end_to_end_latency::run(
                 benchmark,
+                req.reps,
                 &install,
                 &model,
                 timeout,
@@ -157,6 +160,7 @@ mod tests {
             "source": {"type": "absolute_preinstalled", "dir": venv}
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(Model::OnnxGenai(OnnxGenai {
                 source: ModelSource::AbsoluteDir {

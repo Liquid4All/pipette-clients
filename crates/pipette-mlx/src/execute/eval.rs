@@ -684,6 +684,7 @@ data: [DONE]
         // The checkpoint keys on the whole request; the runtime it names does
         // not matter here.
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::AppleFoundation(Default::default())),
             model: DeclaredBound::already_bound(Model::AppleFoundationText),
             runtime_flags: None,

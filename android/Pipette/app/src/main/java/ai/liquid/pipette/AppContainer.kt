@@ -4,6 +4,7 @@ import ai.liquid.pipette.service.JobOrchestratorService
 import ai.liquid.pipette.service.RemoteBenchmarkEngine
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 
 /**
  * Manual dependency container (no Hilt — keeps the `:benchmark` process lean and the wiring explicit). Holds the process-lived singletons: the data
@@ -39,17 +40,53 @@ class AppContainer(
       storage,
       secrets,
       managementClient,
-      { ProfileRefreshService.profileUpdateBody(appContext, Capabilities.current()) },
+      { labels -> ProfileRefreshService.profileUpdateBody(appContext, Capabilities.current(), labels) },
       analytics,
     )
   val profileRefreshService = ProfileRefreshService(appContext, storage, managementClient)
   // `by lazy` so merely constructing AppContainer never calls WorkManager.getInstance() before we
   // want it to. AppContainer is only ever built in the main process (PipetteApp guards it), which is
   // also where WorkManager is initialized. PipetteApp.onCreate forces this coordinator's construction
-  // right after building the container, so the resume-on-launch restore() still runs at startup —
+  // right after building the container, so the resume-on-launch restore() still runs at startup,
   // before a download-notification action (Pause/Cancel) can cold-start the process and race it.
   val downloadCoordinator by lazy { DownloadCoordinator(appContext, storage, analytics) }
-  val submissionService = ResultSubmissionService(storage, managementClient, analytics)
+
+  /**
+   * Fetches weights that are absent, for [jobRunner] and for the headless `models-pull`.
+   *
+   * A property rather than an argument built at the call site, because it has two callers now and they must share one: the deadline, the poll
+   * interval and the download records are all state a second instance would keep separately. Still constructed only here, which is the property the
+   * comment below is about.
+   */
+  val modelProvisioner: ModelProvisioner by lazy {
+    ModelProvisioner(
+      resolvePath = storage::resolveModelFile,
+      truncatedDestination = { relative ->
+        val dest = java.io.File(storage.modelsDir, relative)
+        if (dest.isFile && dest.length() == 0L) dest.absolutePath else null
+      },
+      // Adapter rather than making the coordinator implement the interface: it is the app's download API, and should not take on a second,
+      // narrower identity because one caller wants two methods of it.
+      downloads =
+        object : ModelProvisioner.Downloads {
+          override fun resume(key: String) = downloadCoordinator.resume(key)
+
+          override fun enqueue(url: String, repo: String?) {
+            downloadCoordinator.enqueueDownload(urlString = url, repo = repo)
+          }
+        },
+      records = { DownloadStore.records(appContext) },
+      isOnline = NetworkReachability.checker(appContext),
+    )
+  }
+
+  val submissionService =
+    ResultSubmissionService(
+      storage,
+      managementClient,
+      analytics,
+      localBenchmarkIds = { BenchmarkSync.localBenchmarkIds(benchmarkStore) { message -> android.util.Log.i("BenchmarkSync", message) } },
+    )
   val thermalStatusProvider = AndroidThermalStatusProvider(appContext)
 
   /**
@@ -131,9 +168,44 @@ class AppContainer(
   // progress mirror is. See JobOrchestratorService. runCatching because a background FGS start can
   // be refused outright (ForegroundServiceStartNotAllowedException); the run then proceeds without
   // the protection rather than crashing.
-  private val setJobForegroundHold: (Boolean) -> Unit = { active ->
-    val intent = Intent(appContext, JobOrchestratorService::class.java)
-    runCatching { if (active) appContext.startForegroundService(intent) else appContext.stopService(intent) }
+  /**
+   * Hold or release the foreground service that keeps the MAIN process out of the cached bucket.
+   *
+   * Two callers now: a run holds it for its duration, and the headless `models-pull` holds it for the length of a transfer, since that activity
+   * finishes immediately and would otherwise leave the process with no foreground component while a download it is waiting on runs in it.
+   *
+   * Reference-counted so that concurrent holders (such as a running job and an in-flight pull) do not tear down the service until all holders
+   * release.
+   */
+  private val holdLock = Any()
+  private var holdCount = 0
+  private var serviceUp = false
+
+  /**
+   * Count and transition under one lock. Reading the count atomically and acting outside a lock lets an acquire preempted before its start be
+   * overtaken by a release to zero, starting an orphan service nobody holds. [serviceUp] tracks the transition itself, so a refused first start (a
+   * background `ForegroundServiceStartNotAllowedException`) retries on the next acquire instead of latching off for every later holder, and a failure
+   * logs rather than passing silently.
+   */
+  val foregroundHold: (Boolean) -> Unit = { active ->
+    synchronized(holdLock) {
+      val intent = Intent(appContext, JobOrchestratorService::class.java)
+      if (active) {
+        holdCount++
+        if (!serviceUp) {
+          runCatching { appContext.startForegroundService(intent) }
+            .onSuccess { serviceUp = true }
+            .onFailure { Log.w("AppContainer", "foreground hold start failed count=$holdCount", it) }
+        }
+      } else {
+        if (holdCount > 0) holdCount--
+        if (holdCount == 0 && serviceUp) {
+          runCatching { appContext.stopService(intent) }
+            .onSuccess { serviceUp = false }
+            .onFailure { Log.w("AppContainer", "foreground hold stop failed", it) }
+        }
+      }
+    }
   }
   val jobController =
     JobController(
@@ -154,29 +226,14 @@ class AppContainer(
           maxWaitMillis = { readinessMaxWaitMillis },
         ),
       // launchPocketMode fires when the run's first cell actually loads; applyRunReadiness is called at every run start (see its doc above).
-      host = HostHooks(launchPocketMode = launchBenchmarkPocket, setForegroundHold = setJobForegroundHold, applyReadiness = ::applyRunReadiness),
+      host = HostHooks(launchPocketMode = launchBenchmarkPocket, setForegroundHold = foregroundHold, applyReadiness = ::applyRunReadiness),
       analytics = analytics,
       // Gates the per-cell result upload. Bound to the app context here, not read inside the
       // runner, so the runner stays constructible in tests.
       isOnline = NetworkReachability.checker(appContext),
       // Fetches a cell's weights when they are absent. Constructible here and nowhere else in the app: this container is deliberately not built in
       // the :benchmark process (see the class doc), which is also the process that must never start a download.
-      provisioner =
-        ModelProvisioner(
-          resolvePath = storage::resolveModelFile,
-          // Adapter rather than making the coordinator implement the interface: it is the app's download API, and should not take on a second,
-          // narrower identity because one caller wants two methods of it.
-          downloads =
-            object : ModelProvisioner.Downloads {
-              override fun resume(key: String) = downloadCoordinator.resume(key)
-
-              override fun enqueue(url: String, repo: String?) {
-                downloadCoordinator.enqueueDownload(urlString = url, repo = repo)
-              }
-            },
-          records = { DownloadStore.records(appContext) },
-          isOnline = NetworkReachability.checker(appContext),
-        ),
+      provisioner = modelProvisioner,
     )
 
   init {

@@ -1,5 +1,6 @@
 package ai.liquid.pipette.llama
 
+import ai.liquid.pipette.BenchmarkContextSize
 import ai.liquid.pipette.BenchmarkCooldownCallback
 import ai.liquid.pipette.BenchmarkProgressCallback
 import ai.liquid.pipette.BenchmarkThermalCallback
@@ -12,6 +13,27 @@ import ai.liquid.pipette.ops.Rep
 import ai.liquid.pipette.ops.Stats
 import ai.liquid.pipette.ops.meanStddev
 import ai.liquid.pipette.ops.runMeasurement
+import ai.liquid.pipette.plantypes.BatchSize
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkEvalCompletion
+import ai.liquid.pipette.plantypes.BenchmarkEvalCompletionStopReason
+import ai.liquid.pipette.plantypes.ChatMessage
+import ai.liquid.pipette.plantypes.ContentPart
+import ai.liquid.pipette.plantypes.DecodeThroughputBenchmark
+import ai.liquid.pipette.plantypes.EndToEndLatencyBenchmark
+import ai.liquid.pipette.plantypes.EvalBenchmark
+import ai.liquid.pipette.plantypes.MaxMemoryUsageBenchmark
+import ai.liquid.pipette.plantypes.MessageContent
+import ai.liquid.pipette.plantypes.PlanJson
+import ai.liquid.pipette.plantypes.PrefillThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlMaxMemoryBenchmark
+import ai.liquid.pipette.plantypes.VlSpecDecodeBenchmark
+import ai.liquid.pipette.plantypes.VlThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlmEvalBenchmark
+import ai.liquid.pipette.plantypes.VlmEvalSample
+import ai.liquid.pipette.plantypes.decodePlan
+import ai.liquid.pipette.plantypes.escapedQuoted
+import ai.liquid.pipette.plantypes.rustTrim
 import ai.liquid.pipette.thermal.AndroidThermalStatus
 import ai.liquid.pipette.thermal.androidThermalStatusFromCode
 import android.util.Log
@@ -19,6 +41,10 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,134 +55,59 @@ object LlamaBenchmark {
   private const val VL_NUM_MEASUREMENT_RUNS = 5
   const val EVAL_PROMPT_BUDGET = 8192
 
-  data class BenchmarkDef(
-    val benchmarkId: String,
-    val benchmarkType: String,
-    val parameterPrefillTokens: Int? = null,
-    val parameterDecodeTokens: Int? = null,
-    val parameterMaxTokens: Int? = null,
-    val parameterMcqChoices: List<String>? = null,
-    val samples: JSONArray? = null,
-    val parameterImageWidth: Int? = null,
-    val parameterImageHeight: Int? = null,
-    val parameterTextTokens: Int? = null,
-    val parameterNumImages: Int? = null,
-    /**
-     * Requests the entry keeps in flight at once, on the kinds that carry it. Absent means the reference procedure, one at a time, which is all this
-     * engine runs: see [checkBatchSize].
-     */
-    val parameterBatchSize: Int? = null,
-  )
+  /** What the context refusal prints for a field the kind does not carry, as `android/native/benchmarks.rs` prints it. Never a run's shape. */
+  private const val MESSAGE_PREFILL_PLACEHOLDER = 512
+  private const val MESSAGE_DECODE_PLACEHOLDER = 128
+  private const val MESSAGE_MAX_TOKENS_PLACEHOLDER = 256
 
-  fun parseBenchmarkDef(jsonStr: String): BenchmarkDef {
-    val obj = JSONObject(jsonStr)
-    val benchmarkId = obj.getString("benchmark_id")
-    val benchmarkType = obj.getString("benchmark_type")
-    val prefill =
-      if (obj.has("parameter_prefill_tokens") && !obj.isNull("parameter_prefill_tokens")) {
-        obj.getInt("parameter_prefill_tokens")
-      } else {
-        null
-      }
-    val decode =
-      if (obj.has("parameter_decode_tokens") && !obj.isNull("parameter_decode_tokens")) {
-        obj.getInt("parameter_decode_tokens")
-      } else {
-        null
-      }
-    val maxTokens =
-      if (obj.has("parameter_max_tokens") && !obj.isNull("parameter_max_tokens")) {
-        obj.getInt("parameter_max_tokens")
-      } else {
-        null
-      }
-    val mcqChoices =
-      if (obj.has("parameter_mcq_choices") && !obj.isNull("parameter_mcq_choices")) {
-        val arr = obj.getJSONArray("parameter_mcq_choices")
-        (0 until arr.length()).map { arr.getString(it) }
-      } else {
-        null
-      }
-    val samples = if (obj.has("samples") && !obj.isNull("samples")) obj.getJSONArray("samples") else null
-    val imageWidth =
-      if (obj.has("parameter_image_width") && !obj.isNull("parameter_image_width")) {
-        obj.getInt("parameter_image_width")
-      } else {
-        null
-      }
-    val imageHeight =
-      if (obj.has("parameter_image_height") && !obj.isNull("parameter_image_height")) {
-        obj.getInt("parameter_image_height")
-      } else {
-        null
-      }
-    val textTokens =
-      if (obj.has("parameter_text_tokens") && !obj.isNull("parameter_text_tokens")) {
-        obj.getInt("parameter_text_tokens")
-      } else {
-        null
-      }
-    val numImages =
-      if (obj.has("parameter_num_images") && !obj.isNull("parameter_num_images")) {
-        obj.getInt("parameter_num_images")
-      } else {
-        null
-      }
-    val batchSize =
-      if (obj.has("parameter_batch_size") && !obj.isNull("parameter_batch_size")) {
-        obj.getInt("parameter_batch_size")
-      } else {
-        null
-      }
+  /** An eval sample's chat messages, re-encoded for llama.cpp's chat template. */
+  private val MESSAGES = ListSerializer(MapSerializer(String.serializer(), String.serializer()))
 
-    return BenchmarkDef(
-      benchmarkId = benchmarkId,
-      benchmarkType = benchmarkType,
-      parameterPrefillTokens = prefill,
-      parameterDecodeTokens = decode,
-      parameterMaxTokens = maxTokens,
-      parameterMcqChoices = mcqChoices,
-      samples = samples,
-      parameterImageWidth = imageWidth,
-      parameterImageHeight = imageHeight,
-      parameterTextTokens = textTokens,
-      parameterNumImages = numImages,
-      parameterBatchSize = batchSize,
-    )
-  }
-
-  fun requiredCtxSize(def: BenchmarkDef): Int? {
-    val prefill = def.parameterPrefillTokens ?: 512
-    val decode = def.parameterDecodeTokens ?: 128
-    val maxTokens = def.parameterMaxTokens ?: 256
-    return when (def.benchmarkType) {
-      "prefill_throughput" -> prefill
-      "max_memory_usage" -> prefill + 1
-      "decode_throughput",
-      "end_to_end_latency" -> prefill + decode
-      "vl_throughput" -> {
-        val w = def.parameterImageWidth ?: 0
-        val h = def.parameterImageHeight ?: 0
-        val imageTokens = (w / 14) * (h / 14)
-        val text = def.parameterTextTokens ?: 0
-        imageTokens + text + decode
-      }
-      "eval",
-      // No per-sample image resolution is available to calibrate a tighter bound (unlike vl_throughput, whose
-      // width/height are the benchmark's own parameters) — reuse eval's text budget, generous for the vision-tower
-      // token counts real eval images produce.
-      "vlm_eval" -> EVAL_PROMPT_BUDGET + maxTokens
-      else -> null
+  /**
+   * The definition this engine was handed, decoded with the plan-types mirror: the server's entry text (or a local one), so a field the mirror
+   * refuses (an id outside the crate's grammar, a zero or negative count, an unknown `benchmark_type`) fails the run here, before the weights are
+   * read, rather than running a shape the crate would not.
+   */
+  fun decodeDefinition(benchmarkJson: String): BenchmarkDefinition =
+    try {
+      decodePlan(BenchmarkDefinition.serializer(), benchmarkJson)
+    } catch (e: SerializationException) {
+      // decodePlan refuses as serde would and puts no part of the body in the message, so the reason is safe to carry.
+      error("invalid benchmark definition: ${e.message ?: e.javaClass.simpleName}")
     }
-  }
 
-  fun checkCtxSize(def: BenchmarkDef, contextSize: Int) {
+  /** The picker's saturating [BenchmarkContextSize] bound, in tokens: past every [Int] context size for the largest legal counts. */
+  fun requiredCtxSize(def: BenchmarkDefinition): Long? = BenchmarkContextSize.required(def)
+
+  @Suppress("CyclomaticComplexMethod")
+  fun checkCtxSize(def: BenchmarkDefinition, contextSize: Int) {
     val required = requiredCtxSize(def) ?: return
-    if (contextSize < required) {
+    if (contextSize.toLong() < required) {
+      // A kind without one of these fields prints the placeholder `android/native/benchmarks.rs` prints, so both engines word it alike.
+      val prefill =
+        when (def) {
+          is PrefillThroughputBenchmark -> def.parameterPrefillTokens.value
+          is DecodeThroughputBenchmark -> def.parameterPrefillTokens.value
+          is EndToEndLatencyBenchmark -> def.parameterPrefillTokens.value
+          is MaxMemoryUsageBenchmark -> def.parameterPrefillTokens.value
+          else -> MESSAGE_PREFILL_PLACEHOLDER
+        }
+      val decode =
+        when (def) {
+          is DecodeThroughputBenchmark -> def.parameterDecodeTokens.value
+          is EndToEndLatencyBenchmark -> def.parameterDecodeTokens.value
+          is VlThroughputBenchmark -> def.parameterDecodeTokens.value
+          else -> MESSAGE_DECODE_PLACEHOLDER
+        }
+      val maxTokens =
+        when (def) {
+          is EvalBenchmark -> def.parameterMaxTokens.value
+          is VlmEvalBenchmark -> def.parameterMaxTokens.value
+          else -> MESSAGE_MAX_TOKENS_PLACEHOLDER
+        }
       error(
         "context_size $contextSize is too small for benchmark '${def.benchmarkId}' " +
-          "(needs at least $required; prefill=${def.parameterPrefillTokens ?: 512}, " +
-          "decode=${def.parameterDecodeTokens ?: 128}, max_tokens=${def.parameterMaxTokens ?: 256}). " +
+          "(needs at least $required; prefill=$prefill, decode=$decode, max_tokens=$maxTokens). " +
           "Increase Context Size in the Job settings."
       )
     }
@@ -167,19 +118,56 @@ object LlamaBenchmark {
    *
    * This engine decodes one sequence through one `llama_context`: there is no second slot to put a request on, and running a batched entry serially
    * would file the reference measurement under an id (`_bs<n>`) that promises the measurement under load. Checked beside [checkCtxSize], before the
-   * weights are read, because no amount of waiting makes it runnable. Mirrors `android/native/benchmarks.rs`'s `check_batch_size`.
+   * weights are read, because no amount of waiting makes it runnable. A zero never gets here: the mirror's [BatchSize] refuses it on decode. A kind
+   * with no batch is the reference procedure. Mirrors `android/native/benchmarks.rs`'s `check_batch_size`.
    */
-  fun checkBatchSize(def: BenchmarkDef) {
-    val batchSize = def.parameterBatchSize ?: 1
-    if (batchSize < 1) error("parameter_batch_size must be at least 1, got $batchSize")
-    if (batchSize != 1) {
+  fun checkBatchSize(def: BenchmarkDefinition) {
+    val batchSize = def.batchSize ?: BatchSize.ONE
+    if (batchSize != BatchSize.ONE) {
       error(
         "benchmark '${def.benchmarkId}' keeps $batchSize requests in flight, and this engine " +
-          "decodes one sequence at a time; a batched ${def.benchmarkType} entry needs a server " +
+          "decodes one sequence at a time; a batched ${def.benchmarkType.wire} entry needs a server " +
           "with that many slots: vLLM or SGLang, or llama-server for end_to_end_latency"
       )
     }
   }
+
+  /**
+   * The images a VL cell feeds, refusing more than one: the native (mtmd) path builds one marker and one bitmap. A count of zero runs as one, as it
+   * always has; an omitted one is the mirror's [ai.liquid.pipette.plantypes.DEFAULT_NUM_IMAGES].
+   */
+  fun checkVlNumImages(def: VlThroughputBenchmark): Int {
+    val numImages = max(def.parameterNumImages.value, 1)
+    if (numImages > 1) {
+      error("vl_throughput num_images=$numImages not supported on the native (mtmd) path yet; only single-image cells run on-device")
+    }
+    return numImages
+  }
+
+  /** A sample that generated: no `failed` key, as the crate writes a completed row. */
+  fun completedEvalSample(sampleId: String, generation: Generation): BenchmarkEvalCompletion =
+    BenchmarkEvalCompletion(
+      id = sampleId,
+      completion = generation.text,
+      stopReason = generation.stopReason,
+      stopDetail = generation.stopDetail,
+      completionTokens = generation.completionTokens.toULong(),
+    )
+
+  /** A sample that crashed: recorded with its reason in both `failed_reason` and `stop_detail`, so a later run skips it instead of crashing again. */
+  fun failedEvalSample(sampleId: String, detail: String): BenchmarkEvalCompletion =
+    BenchmarkEvalCompletion(
+      id = sampleId,
+      completion = "",
+      failed = true,
+      failedReason = detail,
+      stopReason = BenchmarkEvalCompletionStopReason.FAILURE,
+      stopDetail = detail,
+    )
+
+  /** The `completions` array of an eval result, each row encoded through [PlanJson] as the crate encodes it. */
+  fun evalCompletionsJson(completions: List<BenchmarkEvalCompletion>): JSONArray =
+    JSONArray(PlanJson.encodeToString(ListSerializer(BenchmarkEvalCompletion.serializer()), completions))
 
   fun readinessGate(readiness: BenchmarkCooldownCallback?) {
     if (readiness == null) return
@@ -309,15 +297,15 @@ object LlamaBenchmark {
   }
 
   fun runPrefillThroughputImpl(
-    def: BenchmarkDef,
+    def: PrefillThroughputBenchmark,
     model: LlamaModel,
     contextSize: Int,
     progress: BenchmarkProgressCallback?,
     readiness: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): JSONObject {
-    val prefillTokens = def.parameterPrefillTokens ?: 512
-    val benchmarkId = def.benchmarkId
+    val prefillTokens = def.parameterPrefillTokens.value
+    val benchmarkId = def.benchmarkId.value
 
     val promptTokens = seedPromptTokens(model, prefillTokens, contextSize, true)
 
@@ -356,16 +344,16 @@ object LlamaBenchmark {
   }
 
   fun runDecodeThroughputImpl(
-    def: BenchmarkDef,
+    def: DecodeThroughputBenchmark,
     model: LlamaModel,
     contextSize: Int,
     progress: BenchmarkProgressCallback?,
     readiness: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): JSONObject {
-    val prefillTokens = def.parameterPrefillTokens ?: 512
-    val decodeTokens = def.parameterDecodeTokens ?: 128
-    val benchmarkId = def.benchmarkId
+    val prefillTokens = def.parameterPrefillTokens.value
+    val decodeTokens = def.parameterDecodeTokens.value
+    val benchmarkId = def.benchmarkId.value
 
     val promptTokens = seedPromptTokens(model, prefillTokens, contextSize, true)
 
@@ -411,16 +399,16 @@ object LlamaBenchmark {
   }
 
   fun runEndToEndLatencyImpl(
-    def: BenchmarkDef,
+    def: EndToEndLatencyBenchmark,
     model: LlamaModel,
     contextSize: Int,
     progress: BenchmarkProgressCallback?,
     readiness: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): JSONObject {
-    val prefillTokens = def.parameterPrefillTokens ?: 512
-    val decodeTokens = def.parameterDecodeTokens ?: 128
-    val benchmarkId = def.benchmarkId
+    val prefillTokens = def.parameterPrefillTokens.value
+    val decodeTokens = def.parameterDecodeTokens.value
+    val benchmarkId = def.benchmarkId.value
 
     val promptText = seedPromptText(model, prefillTokens, contextSize, true)
     val expectedPromptTokens = min(prefillTokens, contextSize)
@@ -476,7 +464,7 @@ object LlamaBenchmark {
   }
 
   fun runMaxMemoryUsage(
-    def: BenchmarkDef,
+    def: MaxMemoryUsageBenchmark,
     modelPath: String,
     nGpuLayers: Int,
     contextSize: Int,
@@ -484,8 +472,8 @@ object LlamaBenchmark {
     loadMode: LlamacppLoadMode,
     onModelLoaded: ((Int) -> Unit)? = null,
   ): JSONObject {
-    val prefillTokens = def.parameterPrefillTokens ?: 512
-    val benchmarkId = def.benchmarkId
+    val prefillTokens = def.parameterPrefillTokens.value
+    val benchmarkId = def.benchmarkId.value
 
     val poller = spawnMemoryAllocationPoller()
     var liveMemorySample = 0L
@@ -524,58 +512,34 @@ object LlamaBenchmark {
     }
   }
 
-  fun runEvalImpl(def: BenchmarkDef, model: LlamaModel, progress: BenchmarkProgressCallback?, readiness: BenchmarkCooldownCallback?): JSONObject {
+  fun runEvalImpl(def: EvalBenchmark, model: LlamaModel, progress: BenchmarkProgressCallback?, readiness: BenchmarkCooldownCallback?): JSONObject {
     val samples = def.samples ?: error("eval benchmark missing samples")
-    val maxTokens = def.parameterMaxTokens ?: 256
+    val maxTokens = def.parameterMaxTokens.value
     val mcqChoices = def.parameterMcqChoices?.takeIf { it.isNotEmpty() }
-    val benchmarkId = def.benchmarkId
+    val benchmarkId = def.benchmarkId.value
 
-    val total = samples.length()
+    val total = samples.size
+    val completions = mutableListOf<BenchmarkEvalCompletion>()
 
-    data class EvalSample(val id: String, val messagesJson: String)
-    val sampleData = mutableListOf<EvalSample>()
-    for (i in 0 until total) {
-      val sampleObj = samples.getJSONObject(i)
-      val sampleId = sampleObj.optString("id", "")
-      val messages = sampleObj.optJSONArray("messages") ?: JSONArray()
-      sampleData.add(EvalSample(sampleId, messages.toString()))
-    }
-
-    val completions = JSONArray()
-
-    for (index in 0 until sampleData.size) {
-      val sample = sampleData[index]
+    for ((index, sample) in samples.withIndex()) {
       readinessGate(readiness)
       LlamaCpp.resetContext(model)
 
       val effectiveMax = if (mcqChoices != null) 1 else maxTokens
 
       try {
-        val generation = LlamaCpp.chatCompletion(model, sample.messagesJson, effectiveMax, mcqChoices)
-        val compObj =
-          JSONObject().apply {
-            put("id", sample.id)
-            put("completion", generation.text)
-            put("failed", false)
-            put("stop_reason", generation.stopReason.wireValue)
-            generation.stopDetail?.let { put("stop_detail", it) }
-            put("completion_tokens", generation.completionTokens)
-          }
-        completions.put(compObj)
+        val generation = LlamaCpp.chatCompletion(model, PlanJson.encodeToString(MESSAGES, sample.messages), effectiveMax, mcqChoices)
+        completions.add(completedEvalSample(sample.id, generation))
       } catch (err: Throwable) {
         if (abortsCell(err)) throw err
         val detail = err.message ?: err.javaClass.simpleName
-        Log.w(TAG, "eval sample ${sample.id} failed, recording and continuing: $detail")
-        val compObj =
-          JSONObject().apply {
-            put("id", sample.id)
-            put("completion", "")
-            put("failed", true)
-            put("failed_reason", detail)
-            put("stop_reason", BenchmarkEvalCompletionStopReason.FAILURE.wireValue)
-            put("stop_detail", detail)
-          }
-        completions.put(compObj)
+        // A completion refuses an id the crate's trim leaves empty, so such a sample cannot be recorded; skip it rather than abort the cell.
+        if (rustTrim(sample.id).isEmpty()) {
+          Log.w(TAG, "eval sample with a blank id failed and cannot be recorded, skipping: $detail")
+        } else {
+          Log.w(TAG, "eval sample ${escapedQuoted(sample.id)} failed, recording and continuing: $detail")
+          completions.add(failedEvalSample(sample.id, detail))
+        }
       }
 
       val completed = index + 1
@@ -586,7 +550,7 @@ object LlamaBenchmark {
 
     return JSONObject().apply {
       put("benchmark_id", benchmarkId)
-      put("completions", completions)
+      put("completions", evalCompletionsJson(completions))
     }
   }
 
@@ -597,44 +561,44 @@ object LlamaBenchmark {
    * prompt reads the same as the original interleaving) and pull the one image's raw bytes out separately for [LlamaCpp.mtmdAllocChunksFromImage].
    * Only a single image per sample is supported, matching the single-bitmap mtmd path vl_throughput already uses.
    */
-  private fun extractTemplatableMessagesAndImage(messages: JSONArray): Pair<String, ByteArray> {
-    val templatable = JSONArray()
+  private fun extractTemplatableMessagesAndImage(messages: List<ChatMessage>): Pair<String, ByteArray> {
     var imageBytes: ByteArray? = null
-    for (i in 0 until messages.length()) {
-      val message = messages.getJSONObject(i)
-      val role = message.optString("role", "user")
-      val (text, blockImage) = templatableContent(message.opt("content"))
-      if (blockImage != null) {
-        check(imageBytes == null) { "vlm_eval sample has more than one image; only single-image samples run on-device" }
-        imageBytes = blockImage
+    val templatable =
+      messages.map { message ->
+        val (text, blockImage) = templatableContent(message.content)
+        if (blockImage != null) {
+          check(imageBytes == null) { "vlm_eval sample has more than one image; only single-image samples run on-device" }
+          imageBytes = blockImage
+        }
+        mapOf("role" to message.role.name.lowercase(Locale.ROOT), "content" to text)
       }
-      templatable.put(JSONObject().put("role", role).put("content", text))
-    }
     val bytes = imageBytes ?: error("vlm_eval sample missing an image_url content block")
-    return templatable.toString() to bytes
+    return PlanJson.encodeToString(MESSAGES, templatable) to bytes
   }
 
   /**
    * One message's `content` folded into templatable text (image blocks become the mtmd media marker) plus that message's image bytes, if it carried
    * one. A plain string `content` passes through unchanged, matching [LlamaCpp.applyChatTemplate]'s existing text-message shape.
    */
-  private fun templatableContent(content: Any?): Pair<String, ByteArray?> {
-    if (content !is JSONArray) return (content as? String ?: "") to null
-    val text = StringBuilder()
-    var imageBytes: ByteArray? = null
-    for (j in 0 until content.length()) {
-      val block = content.getJSONObject(j)
-      when (block.optString("type")) {
-        "text" -> text.append(block.optString("text", ""))
-        "image_url" -> {
-          check(imageBytes == null) { "vlm_eval sample has more than one image; only single-image samples run on-device" }
-          imageBytes = decodeDataUriImage(block.getJSONObject("image_url").getString("url"))
-          text.append(MEDIA_MARKER)
+  private fun templatableContent(content: MessageContent): Pair<String, ByteArray?> =
+    when (content) {
+      is MessageContent.Text -> content.value to null
+      is MessageContent.Parts -> {
+        val text = StringBuilder()
+        var imageBytes: ByteArray? = null
+        for (part in content.parts) {
+          when (part) {
+            is ContentPart.Text -> text.append(part.text)
+            is ContentPart.ImageUrlPart -> {
+              check(imageBytes == null) { "vlm_eval sample has more than one image; only single-image samples run on-device" }
+              imageBytes = decodeDataUriImage(part.imageUrl.url)
+              text.append(MEDIA_MARKER)
+            }
+          }
         }
+        text.toString() to imageBytes
       }
     }
-    return text.toString() to imageBytes
-  }
 
   /** Raw bytes out of a `data:<mime>;base64,<...>` image URL, the shape mgmt embeds vlm_eval samples' images in. */
   private fun decodeDataUriImage(url: String): ByteArray {
@@ -645,7 +609,7 @@ object LlamaBenchmark {
   }
 
   fun runVlmEvalImpl(
-    def: BenchmarkDef,
+    def: VlmEvalBenchmark,
     model: LlamaModel,
     mmprojPath: String,
     nGpuLayers: Int,
@@ -656,21 +620,20 @@ object LlamaBenchmark {
     // are a corpus this engine does not download: those run through the
     // pipette CLI on the device (the adb transport).
     val samples = def.samples ?: error("vlm_eval: this engine runs inline samples only, not a corpus")
-    val maxTokens = def.parameterMaxTokens ?: 256
+    val maxTokens = def.parameterMaxTokens.value
     val mcqChoices = def.parameterMcqChoices?.takeIf { it.isNotEmpty() }
-    val benchmarkId = def.benchmarkId
+    val benchmarkId = def.benchmarkId.value
     val useGpu = nGpuLayers > 0
-    val total = samples.length()
+    val total = samples.size
 
-    val completions = JSONArray()
+    val completions = mutableListOf<BenchmarkEvalCompletion>()
     val mtmd = LlamaCpp.mtmdInit(model, mmprojPath, useGpu)
     try {
-      for (index in 0 until total) {
-        val sampleObj = samples.getJSONObject(index)
+      for ((index, sample) in samples.withIndex()) {
         readinessGate(readiness)
         LlamaCpp.resetContext(model)
         val effectiveMax = if (mcqChoices != null) 1 else maxTokens
-        completions.put(runOneVlmEvalSample(model, mtmd, sampleObj, effectiveMax, mcqChoices))
+        completions.add(runOneVlmEvalSample(model, mtmd, sample, effectiveMax, mcqChoices))
 
         val completed = index + 1
         if (progress != null && !progress.onProgress(completed, total, "Sample $completed/$total")) {
@@ -683,48 +646,31 @@ object LlamaBenchmark {
 
     return JSONObject().apply {
       put("benchmark_id", benchmarkId)
-      put("completions", completions)
+      put("completions", evalCompletionsJson(completions))
     }
   }
 
-  /** One vlm_eval sample's completion JSON: a success row, or (mirroring [runEvalImpl]) a `failed: true` row recording why. */
+  /** One vlm_eval sample's completion: a success row, or (mirroring [runEvalImpl]) a `failed: true` row recording why. */
   private fun runOneVlmEvalSample(
     model: LlamaModel,
     mtmd: MtmdContext,
-    sampleObj: JSONObject,
+    sample: VlmEvalSample,
     effectiveMax: Int,
     mcqChoices: List<String>?,
-  ): JSONObject {
-    val sampleId = sampleObj.optString("id", "")
-    return try {
-      val messages = sampleObj.optJSONArray("messages") ?: JSONArray()
-      val (templatableMessagesJson, imageBytes) = extractTemplatableMessagesAndImage(messages)
+  ): BenchmarkEvalCompletion =
+    try {
+      val (templatableMessagesJson, imageBytes) = extractTemplatableMessagesAndImage(sample.messages)
       val generation = LlamaCpp.chatCompletionWithImage(model, mtmd, templatableMessagesJson, imageBytes, effectiveMax, mcqChoices)
-      JSONObject().apply {
-        put("id", sampleId)
-        put("completion", generation.text)
-        put("failed", false)
-        put("stop_reason", generation.stopReason.wireValue)
-        generation.stopDetail?.let { put("stop_detail", it) }
-        put("completion_tokens", generation.completionTokens)
-      }
+      completedEvalSample(sample.id, generation)
     } catch (err: Throwable) {
       if (abortsCell(err)) throw err
       val detail = err.message ?: err.javaClass.simpleName
-      Log.w(TAG, "vlm_eval sample $sampleId failed, recording and continuing: $detail")
-      JSONObject().apply {
-        put("id", sampleId)
-        put("completion", "")
-        put("failed", true)
-        put("failed_reason", detail)
-        put("stop_reason", BenchmarkEvalCompletionStopReason.FAILURE.wireValue)
-        put("stop_detail", detail)
-      }
+      Log.w(TAG, "vlm_eval sample ${sample.id} failed, recording and continuing: $detail")
+      failedEvalSample(sample.id, detail)
     }
-  }
 
   fun runVlThroughputImpl(
-    def: BenchmarkDef,
+    def: VlThroughputBenchmark,
     model: LlamaModel,
     mmprojPath: String,
     nGpuLayers: Int,
@@ -733,15 +679,12 @@ object LlamaBenchmark {
     thermal: BenchmarkThermalCallback?,
   ): JSONObject {
     val useGpu = nGpuLayers > 0
-    val imageWidth = def.parameterImageWidth ?: error("vl_throughput missing parameter_image_width")
-    val imageHeight = def.parameterImageHeight ?: error("vl_throughput missing parameter_image_height")
-    val textTokens = def.parameterTextTokens ?: error("vl_throughput missing parameter_text_tokens")
-    val decodeTokens = def.parameterDecodeTokens ?: error("vl_throughput missing parameter_decode_tokens")
-    val numImages = max(def.parameterNumImages ?: 1, 1)
-    if (numImages > 1) {
-      error("vl_throughput num_images=$numImages not supported on the native (mtmd) path yet; only single-image cells run on-device")
-    }
-    val benchmarkId = def.benchmarkId
+    val imageWidth = def.parameterImageWidth.value
+    val imageHeight = def.parameterImageHeight.value
+    val textTokens = def.parameterTextTokens.value
+    val decodeTokens = def.parameterDecodeTokens.value
+    checkVlNumImages(def)
+    val benchmarkId = def.benchmarkId.value
 
     val textPrompt = PromptSeed.buildPromptText(textTokens) { text -> LlamaCpp.tokenize(model, text, false).size }
     val promptWithMarker = "$MEDIA_MARKER$textPrompt"
@@ -882,7 +825,7 @@ object LlamaBenchmark {
     cooldown: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): String {
-    val def = parseBenchmarkDef(benchmarkJson)
+    val def = decodeDefinition(benchmarkJson)
     checkCtxSize(def, contextSize)
     checkBatchSize(def)
 
@@ -892,43 +835,45 @@ object LlamaBenchmark {
 
     var modelThreads: Int? = null
     val result =
-      when (def.benchmarkType) {
-        "prefill_throughput" ->
+      when (def) {
+        is PrefillThroughputBenchmark ->
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runPrefillThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
           }
-        "decode_throughput" ->
+        is DecodeThroughputBenchmark ->
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runDecodeThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
           }
-        "end_to_end_latency" ->
+        is EndToEndLatencyBenchmark ->
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runEndToEndLatencyImpl(def, model, contextSize, progress, cooldown, thermal)
           }
-        "max_memory_usage" -> runMaxMemoryUsage(def, modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { threads -> modelThreads = threads }
-        "eval" ->
+        is MaxMemoryUsageBenchmark ->
+          runMaxMemoryUsage(def, modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { threads -> modelThreads = threads }
+        is EvalBenchmark ->
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runEvalImpl(def, model, progress, cooldown)
           }
-        "vl_throughput" -> {
+        is VlThroughputBenchmark -> {
           val mmproj = mmprojPath ?: error("vl_throughput benchmark requires mmproj_path")
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runVlThroughputImpl(def, model, mmproj, nGpuLayers, progress, cooldown, thermal)
           }
         }
-        "vlm_eval" -> {
+        is VlmEvalBenchmark -> {
           val mmproj = mmprojPath ?: error("vlm_eval benchmark requires mmproj_path")
           withModel(modelPath, nGpuLayers, contextSize, nUbatch, loadMode) { model ->
             modelThreads = LlamaCpp.nThreads(model)
             runVlmEvalImpl(def, model, mmproj, nGpuLayers, progress, cooldown)
           }
         }
-        else -> error("unsupported benchmark type: ${def.benchmarkType}")
+        is VlMaxMemoryBenchmark,
+        is VlSpecDecodeBenchmark -> error("unsupported benchmark type: ${def.benchmarkType.wire}")
       }
 
     val finalThreads = modelThreads ?: LlamaCpp.defaultThreads()
@@ -948,7 +893,7 @@ object LlamaBenchmark {
     cooldown: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): String {
-    val def = parseBenchmarkDef(benchmarkJson)
+    val def = decodeDefinition(benchmarkJson)
     checkCtxSize(def, contextSize)
     checkBatchSize(def)
 
@@ -960,21 +905,22 @@ object LlamaBenchmark {
     LlamaCpp.resetSampler(model)
 
     val result =
-      when (def.benchmarkType) {
-        "prefill_throughput" -> runPrefillThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
-        "decode_throughput" -> runDecodeThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
-        "end_to_end_latency" -> runEndToEndLatencyImpl(def, model, contextSize, progress, cooldown, thermal)
-        "eval" -> runEvalImpl(def, model, progress, cooldown)
-        "vl_throughput" -> {
+      when (def) {
+        is PrefillThroughputBenchmark -> runPrefillThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
+        is DecodeThroughputBenchmark -> runDecodeThroughputImpl(def, model, contextSize, progress, cooldown, thermal)
+        is EndToEndLatencyBenchmark -> runEndToEndLatencyImpl(def, model, contextSize, progress, cooldown, thermal)
+        is EvalBenchmark -> runEvalImpl(def, model, progress, cooldown)
+        is VlThroughputBenchmark -> {
           val mmproj = mmprojPath ?: error("vl_throughput benchmark requires mmproj_path")
           runVlThroughputImpl(def, model, mmproj, nGpuLayers, progress, cooldown, thermal)
         }
-        "vlm_eval" -> {
+        is VlmEvalBenchmark -> {
           val mmproj = mmprojPath ?: error("vlm_eval benchmark requires mmproj_path")
           runVlmEvalImpl(def, model, mmproj, nGpuLayers, progress, cooldown)
         }
-        "max_memory_usage" -> error("max_memory_usage requires a fresh model load; call run_benchmark instead")
-        else -> error("unsupported benchmark type: ${def.benchmarkType}")
+        is MaxMemoryUsageBenchmark -> error("max_memory_usage requires a fresh model load; call run_benchmark instead")
+        is VlMaxMemoryBenchmark,
+        is VlSpecDecodeBenchmark -> error("unsupported benchmark type: ${def.benchmarkType.wire}")
       }
 
     withThreadCount(result, model)

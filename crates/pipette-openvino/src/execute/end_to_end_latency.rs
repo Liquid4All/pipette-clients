@@ -32,6 +32,7 @@ use crate::server;
 )]
 pub(super) fn run(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: EndToEndLatencyUvOpenvinoOpenvino,
     python: &ResolvedOpenvinoPython,
     model: &ResolvedOpenvinoModel,
@@ -63,7 +64,7 @@ pub(super) fn run(
     let ready = server::ready(&url)?;
     // Off the clock: readiness waits out the model's compile.
     observer.outside(|| openvino_server.wait_ready(server::READY_TIMEOUT, ready))?;
-    let result = measure(benchmark, &url, timeout, readiness_gate, observer);
+    let result = measure(benchmark, reps, &url, timeout, readiness_gate, observer);
     let (memory, _) = sampler.stop();
     let result_data = result.map_err(|err| err.context(openvino_server.stop_with_tail()))?;
     Ok(RunResponseBuilder::new(result_data)
@@ -76,6 +77,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     base_url: &str,
     timeout: Duration,
     readiness_gate: ReadinessGate,
@@ -102,7 +104,7 @@ fn measure(
     );
     measurement::end_to_end(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -149,6 +151,7 @@ mod tests {
         let observer = MeasurementObserver::QUIET;
         let result = measure(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             &server.base_url(),
             Duration::from_secs(5),
             &|| Ok(()),
@@ -161,7 +164,10 @@ mod tests {
             ),
             "{result:?}"
         );
-        assert_eq!(completions.calls(), measurement::REPS + 1);
+        assert_eq!(
+            completions.calls(),
+            pipette_plan_types::DEFAULT_REPS.get() + 1
+        );
         Ok(())
     }
 }

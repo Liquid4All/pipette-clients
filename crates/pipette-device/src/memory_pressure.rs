@@ -131,7 +131,7 @@ impl Counters {
 
 /// `key`'s number in a `key value` (vmstat) or `Key: value kB` (meminfo)
 /// listing.
-fn field(text: &str, key: &str) -> Option<u64> {
+pub(crate) fn field(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
         let mut words = line.split_whitespace();
         if words.next()?.trim_end_matches(':') != key {

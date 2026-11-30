@@ -17,6 +17,7 @@ nonisolated enum LlamaExecute {
         // vision cells replace it once their projector has sized the context.
         var flags = try LlamaRuntimeFlags.forRun(request)
         let load = LoadSettings(flags, definition)
+        let reps = BenchmarkMeasurement.reps(request.benchmarkFlags)
 
         let resultData: BenchmarkResultData
         // A traversal answers its own response, corpus observations included.
@@ -29,24 +30,24 @@ nonisolated enum LlamaExecute {
             // Before the load, which would warm the device the gate waited to cool.
             try readinessGate()
             resultData = try await load.withInference(model, observer: observer) {
-                try await prefillThroughput(benchmark, $0, readinessGate: readinessGate,
-                                            observer: observer)
+                try await prefillThroughput(benchmark, $0, reps: reps,
+                                            readinessGate: readinessGate, observer: observer)
             }
         case let .decodeThroughput(benchmark):
             try BenchmarkMeasurement.requireOneInFlight(definition, engine: oneAtATime)
             let model = try ResolvedGgufTextModel(request.model.bound)
             try readinessGate()
             resultData = try await load.withInference(model, observer: observer) {
-                try await decodeThroughput(benchmark, $0, readinessGate: readinessGate,
-                                           observer: observer)
+                try await decodeThroughput(benchmark, $0, reps: reps,
+                                           readinessGate: readinessGate, observer: observer)
             }
         case let .endToEndLatency(benchmark):
             try BenchmarkMeasurement.requireOneInFlight(definition, engine: oneAtATime)
             let model = try ResolvedGgufTextModel(request.model.bound)
             try readinessGate()
             resultData = try await load.withInference(model, observer: observer) {
-                try await endToEndLatency(benchmark, $0, readinessGate: readinessGate,
-                                          observer: observer)
+                try await endToEndLatency(benchmark, $0, reps: reps,
+                                          readinessGate: readinessGate, observer: observer)
             }
         case let .maxMemoryUsage(benchmark):
             // Ungated: a peak is thermal-invariant.
@@ -71,8 +72,8 @@ nonisolated enum LlamaExecute {
                 request, model, flags: flags, width: benchmark.parameterImageWidth.value.magnitude,
                 height: benchmark.parameterImageHeight.value.magnitude, observer: observer
             ) {
-                try await vlThroughput(benchmark, $0, readinessGate: readinessGate,
-                                       observer: observer)
+                try await vlThroughput(benchmark, $0, reps: reps,
+                                       readinessGate: readinessGate, observer: observer)
             }
         case let .vlMaxMemory(benchmark):
             let model = try ResolvedGgufVisionModel(request.model.bound)

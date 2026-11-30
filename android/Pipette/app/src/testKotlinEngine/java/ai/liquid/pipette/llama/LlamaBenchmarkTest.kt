@@ -4,6 +4,14 @@ import ai.liquid.pipette.BenchmarkCooldownCallback
 import ai.liquid.pipette.BenchmarkProgressCallback
 import ai.liquid.pipette.BenchmarkThermalCallback
 import ai.liquid.pipette.ReadinessOutcome
+import ai.liquid.pipette.plantypes.BatchSize
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.DEFAULT_NUM_IMAGES
+import ai.liquid.pipette.plantypes.DecodeThroughputBenchmark
+import ai.liquid.pipette.plantypes.EvalBenchmark
+import ai.liquid.pipette.plantypes.EvalSample
+import ai.liquid.pipette.plantypes.PrefillThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlThroughputBenchmark
 import ai.liquid.pipette.thermal.AndroidThermalStatus
 import java.util.concurrent.CancellationException
 import org.json.JSONObject
@@ -16,98 +24,137 @@ import org.junit.Test
 
 class LlamaBenchmarkTest {
 
+  /**
+   * Every field the engine reads, decoded through the mirror into its kind. The prefill entry carries the other kinds' fields too, as the old test's
+   * did: the mirror ignores what its kind does not model, as the crate does, and gives the kind's default for what it omits.
+   */
   @Test
-  fun parseBenchmarkDefExtractsAllFields() {
-    val json =
-      """
-      {
-        "benchmark_id": "prefill_throughput_512",
-        "benchmark_type": "prefill_throughput",
-        "parameter_prefill_tokens": 512,
-        "parameter_decode_tokens": 128,
-        "parameter_max_tokens": 256,
-        "parameter_mcq_choices": ["A", "B", "C"],
-        "parameter_image_width": 224,
-        "parameter_image_height": 224,
-        "parameter_text_tokens": 64,
-        "parameter_num_images": 1
-      }
-      """
-        .trimIndent()
+  fun decodeDefinitionExtractsAllFields() {
+    val prefill =
+      LlamaBenchmark.decodeDefinition(
+        """
+        {
+          "benchmark_id": "prefill_throughput_512",
+          "benchmark_type": "prefill_throughput",
+          "parameter_prefill_tokens": 512,
+          "parameter_decode_tokens": 128,
+          "parameter_max_tokens": 256,
+          "parameter_mcq_choices": ["A", "B", "C"],
+          "parameter_image_width": 224,
+          "parameter_image_height": 224,
+          "parameter_text_tokens": 64,
+          "parameter_num_images": 1
+        }
+        """
+          .trimIndent()
+      )
+    assertTrue(prefill is PrefillThroughputBenchmark)
+    prefill as PrefillThroughputBenchmark
+    assertEquals("prefill_throughput_512", prefill.benchmarkId.value)
+    assertEquals(BenchmarkType.PREFILL_THROUGHPUT, prefill.benchmarkType)
+    assertEquals(512, prefill.parameterPrefillTokens.value)
+    assertEquals(BatchSize.ONE, prefill.parameterBatchSize)
 
-    val def = LlamaBenchmark.parseBenchmarkDef(json)
-    assertEquals("prefill_throughput_512", def.benchmarkId)
-    assertEquals("prefill_throughput", def.benchmarkType)
-    assertEquals(512, def.parameterPrefillTokens)
-    assertEquals(128, def.parameterDecodeTokens)
-    assertEquals(256, def.parameterMaxTokens)
-    assertEquals(listOf("A", "B", "C"), def.parameterMcqChoices)
-    assertEquals(224, def.parameterImageWidth)
-    assertEquals(224, def.parameterImageHeight)
-    assertEquals(64, def.parameterTextTokens)
-    assertEquals(1, def.parameterNumImages)
+    val decode = LlamaBenchmark.decodeDefinition(decodeThroughputJson("decode_512_128", prefill = 512, decode = 128)) as DecodeThroughputBenchmark
+    assertEquals(512, decode.parameterPrefillTokens.value)
+    assertEquals(128, decode.parameterDecodeTokens.value)
+
+    val eval =
+      LlamaBenchmark.decodeDefinition(
+        """
+        {
+          "benchmark_id": "eval_gpqa_diamond",
+          "benchmark_type": "eval",
+          "parameter_eval_id": "gpqa_diamond",
+          "parameter_dataset_name": "gpqa",
+          "parameter_max_tokens": 256,
+          "parameter_mcq_choices": ["A", "B", "C"],
+          "samples": [{"id": "row-1#0", "messages": [{"role": "user", "content": "2 + 2?"}]}]
+        }
+        """
+          .trimIndent()
+      ) as EvalBenchmark
+    assertEquals(256, eval.parameterMaxTokens.value)
+    assertEquals(listOf("A", "B", "C"), eval.parameterMcqChoices)
+    assertEquals(listOf(EvalSample("row-1#0", listOf(mapOf("role" to "user", "content" to "2 + 2?")))), eval.samples)
+
+    val vl = LlamaBenchmark.decodeDefinition(vlThroughputJson(numImages = 1)) as VlThroughputBenchmark
+    assertEquals(224, vl.parameterImageWidth.value)
+    assertEquals(224, vl.parameterImageHeight.value)
+    assertEquals(64, vl.parameterTextTokens.value)
+    assertEquals(1, vl.parameterNumImages.value)
+
+    // An omitted image count is the crate's `default_num_images`, one.
+    assertEquals(
+      DEFAULT_NUM_IMAGES,
+      (LlamaBenchmark.decodeDefinition(vlThroughputJson(numImages = null)) as VlThroughputBenchmark).parameterNumImages,
+    )
   }
 
   @Test
   fun requiredCtxSizeComputesBoundsPerType() {
-    val prefillDef = LlamaBenchmark.BenchmarkDef(benchmarkId = "prefill_512", benchmarkType = "prefill_throughput", parameterPrefillTokens = 512)
-    assertEquals(512, LlamaBenchmark.requiredCtxSize(prefillDef))
+    val prefillDef =
+      LlamaBenchmark.decodeDefinition("""{"benchmark_id": "prefill_512", "benchmark_type": "prefill_throughput", "parameter_prefill_tokens": 512}""")
+    assertEquals(512, LlamaBenchmark.requiredCtxSize(prefillDef)?.toInt())
 
-    val decodeDef =
-      LlamaBenchmark.BenchmarkDef(
-        benchmarkId = "decode_512_128",
-        benchmarkType = "decode_throughput",
-        parameterPrefillTokens = 512,
-        parameterDecodeTokens = 128,
-      )
-    assertEquals(640, LlamaBenchmark.requiredCtxSize(decodeDef))
+    val decodeDef = LlamaBenchmark.decodeDefinition(decodeThroughputJson("decode_512_128", prefill = 512, decode = 128))
+    assertEquals(640, LlamaBenchmark.requiredCtxSize(decodeDef)?.toInt())
 
     val e2eDef =
-      LlamaBenchmark.BenchmarkDef(
-        benchmarkId = "e2e_512_128",
-        benchmarkType = "end_to_end_latency",
-        parameterPrefillTokens = 512,
-        parameterDecodeTokens = 128,
+      LlamaBenchmark.decodeDefinition(
+        """{"benchmark_id": "e2e_512_128", "benchmark_type": "end_to_end_latency", "parameter_prefill_tokens": 512, "parameter_decode_tokens": 128}"""
       )
-    assertEquals(640, LlamaBenchmark.requiredCtxSize(e2eDef))
+    assertEquals(640, LlamaBenchmark.requiredCtxSize(e2eDef)?.toInt())
 
-    val maxMemDef = LlamaBenchmark.BenchmarkDef(benchmarkId = "max_mem_512", benchmarkType = "max_memory_usage", parameterPrefillTokens = 512)
-    assertEquals(513, LlamaBenchmark.requiredCtxSize(maxMemDef))
+    val maxMemDef =
+      LlamaBenchmark.decodeDefinition("""{"benchmark_id": "max_mem_512", "benchmark_type": "max_memory_usage", "parameter_prefill_tokens": 512}""")
+    assertEquals(513, LlamaBenchmark.requiredCtxSize(maxMemDef)?.toInt())
 
     val vlDef =
-      LlamaBenchmark.BenchmarkDef(
-        benchmarkId = "vl_throughput",
-        benchmarkType = "vl_throughput",
-        parameterImageWidth = 224,
-        parameterImageHeight = 224,
-        parameterTextTokens = 50,
-        parameterDecodeTokens = 32,
+      LlamaBenchmark.decodeDefinition(
+        """
+        {
+          "benchmark_id": "vl_throughput",
+          "benchmark_type": "vl_throughput",
+          "parameter_image_width": 224,
+          "parameter_image_height": 224,
+          "parameter_text_tokens": 50,
+          "parameter_decode_tokens": 32
+        }
+        """
+          .trimIndent()
       )
     // 224 / 14 = 16 patches per dimension. 16 * 16 = 256 image tokens + 50 text + 32 decode = 338.
-    assertEquals(338, LlamaBenchmark.requiredCtxSize(vlDef))
+    assertEquals(338, LlamaBenchmark.requiredCtxSize(vlDef)?.toInt())
 
-    val evalDef = LlamaBenchmark.BenchmarkDef(benchmarkId = "eval", benchmarkType = "eval", parameterMaxTokens = 128)
-    assertEquals(LlamaBenchmark.EVAL_PROMPT_BUDGET + 128, LlamaBenchmark.requiredCtxSize(evalDef))
+    val evalDef =
+      LlamaBenchmark.decodeDefinition(
+        """{"benchmark_id": "eval", "benchmark_type": "eval", "parameter_eval_id": "ifbench", """ +
+          """"parameter_dataset_name": "ifbench", "parameter_max_tokens": 128}"""
+      )
+    assertEquals(LlamaBenchmark.EVAL_PROMPT_BUDGET + 128, LlamaBenchmark.requiredCtxSize(evalDef)?.toInt())
+
+    // Legal counts can sum past Int.MAX_VALUE; the bound must saturate (refusing every context), not wrap negative and admit one.
+    val hugeDef = LlamaBenchmark.decodeDefinition(decodeThroughputJson("decode_max", prefill = Int.MAX_VALUE, decode = 1))
+    assertEquals(Int.MAX_VALUE + 1L, LlamaBenchmark.requiredCtxSize(hugeDef))
+    assertThrows(IllegalStateException::class.java) { LlamaBenchmark.checkCtxSize(hugeDef, Int.MAX_VALUE) }
   }
 
   @Test
   fun checkCtxSizeThrowsWhenContextTooSmall() {
-    val def =
-      LlamaBenchmark.BenchmarkDef(
-        benchmarkId = "decode_512_128",
-        benchmarkType = "decode_throughput",
-        parameterPrefillTokens = 512,
-        parameterDecodeTokens = 128,
-      )
+    val def = LlamaBenchmark.decodeDefinition(decodeThroughputJson("decode_512_128", prefill = 512, decode = 128))
 
     // Passes when contextSize >= 640.
     LlamaBenchmark.checkCtxSize(def, 1024)
     LlamaBenchmark.checkCtxSize(def, 640)
 
-    // Fails when contextSize < 640.
+    // Fails when contextSize < 640, worded as before (and as android/native/benchmarks.rs words it).
     val ex = assertThrows(IllegalStateException::class.java) { LlamaBenchmark.checkCtxSize(def, 512) }
-    assertTrue(ex.message!!.contains("context_size 512 is too small for benchmark 'decode_512_128'"))
-    assertTrue(ex.message!!.contains("needs at least 640"))
+    assertEquals(
+      "context_size 512 is too small for benchmark 'decode_512_128' (needs at least 640; prefill=512, decode=128, max_tokens=256). " +
+        "Increase Context Size in the Job settings.",
+      ex.message,
+    )
   }
 
   @Test
@@ -210,4 +257,13 @@ class LlamaBenchmarkTest {
     val continuingProgress = BenchmarkProgressCallback { _, _, _ -> true }
     LlamaBenchmark.reportMeasurement(continuingProgress, 0, 5)
   }
+}
+
+internal fun decodeThroughputJson(id: String, prefill: Int, decode: Int): String =
+  """{"benchmark_id": "$id", "benchmark_type": "decode_throughput", "parameter_prefill_tokens": $prefill, "parameter_decode_tokens": $decode}"""
+
+internal fun vlThroughputJson(numImages: Int?): String {
+  val images = numImages?.let { """, "parameter_num_images": $it""" } ?: ""
+  return """{"benchmark_id": "vl_throughput_224", "benchmark_type": "vl_throughput", "parameter_image_width": 224, """ +
+    """"parameter_image_height": 224, "parameter_text_tokens": 64, "parameter_decode_tokens": 32$images}"""
 }

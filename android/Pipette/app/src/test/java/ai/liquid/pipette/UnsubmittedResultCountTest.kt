@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkType
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -41,17 +42,25 @@ class UnsubmittedResultCountTest {
     val manifest = manifest("job-1", listOf(synced, pending, payloadless, notRun))
 
     assertEquals(1, storage.unsubmittedResultCount(manifest))
+
+    // Locally seeded cells never upload, so the exclusion count leaves them out of what a reset waits on.
+    val local = cell("cell-5").copy(benchmarkId = "local_1")
+    writePayload("job-1", "cell-5")
+    val withLocal = manifest("job-1", listOf(pending, local))
+    assertEquals(2, storage.unsubmittedResultCount(withLocal))
+    assertEquals(1, storage.unsubmittedResultCount(withLocal, setOf("local_1")))
   }
 
   @Test
   fun theDeviceWideTotalSumsEveryStoredJob() {
     val first = manifest("job-1", listOf(cell("cell-1"), cell("cell-2")))
-    val second = manifest("job-2", listOf(cell("cell-3")))
+    val second = manifest("job-2", listOf(cell("cell-3").copy(benchmarkId = "local_seed")))
     listOf("job-1" to "cell-1", "job-1" to "cell-2", "job-2" to "cell-3").forEach { (jobId, cellId) -> writePayload(jobId, cellId) }
     storage.saveJobManifest(first)
     storage.saveJobManifest(second)
 
     assertEquals(3, storage.unsubmittedResultCountOnDevice())
+    assertEquals(2, storage.unsubmittedResultCountOnDevice(listOf(first, second), setOf("local_seed")))
   }
 
   @Test

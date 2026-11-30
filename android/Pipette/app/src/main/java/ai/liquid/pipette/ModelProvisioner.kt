@@ -1,5 +1,7 @@
 package ai.liquid.pipette
 
+import java.io.File
+
 /**
  * What [JobRunner] needs of the provisioning layer, so its tests can drive the four arms without WorkManager, a network, or a Context.
  *
@@ -7,9 +9,9 @@ package ai.liquid.pipette
  * here are the ones a real downloader is least able to produce on demand.
  */
 interface ModelProvisioning {
-  fun ensureWeights(ref: Model, onStatus: (String) -> Unit = {}): Result<String>
+  fun ensureWeights(ref: Model, onStatus: (String) -> Unit = {}, isCancelled: () -> Boolean = { false }): Result<String>
 
-  fun ensureMmproj(ref: Model, onStatus: (String) -> Unit = {}): Result<String>?
+  fun ensureMmproj(ref: Model, onStatus: (String) -> Unit = {}, isCancelled: () -> Boolean = { false }): Result<String>?
 }
 
 /**
@@ -41,10 +43,22 @@ class ModelProvisioner(
   private val records: () -> List<DownloadStore.Record>,
   private val isOnline: () -> Boolean,
   private val deadlineMillis: Long = DEFAULT_DEADLINE_MILLIS,
-  private val pollMillis: Long = DEFAULT_POLL_MILLIS,
-  private val sleep: (Long) -> Unit = { Thread.sleep(it) },
-  private val now: () -> Long = { System.currentTimeMillis() },
+  /** Length of a resolved file, consulted for the present check: a 0-byte file is a truncated write, not a model. Seam so tests stay hermetic. */
+  private val fileLength: (String) -> Long = { File(it).length() },
+  /**
+   * Path of a truncated (0-byte) destination file for a key, or null when none sits there. Deleted before enqueue, whose destination check refuses an
+   * existing file.
+   */
+  private val truncatedDestination: (String) -> String? = { null },
+  private val polling: Polling = Polling(),
 ) : ModelProvisioning {
+  /** The poll loop's clock seams, grouped so the constructor stays within the parameter budget. */
+  class Polling(
+    val pollMillis: Long = DEFAULT_POLL_MILLIS,
+    val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    val now: () -> Long = { System.currentTimeMillis() },
+  )
+
   /**
    * The two things this asks of the download layer, so its own suite needs no WorkManager and no Context.
    *
@@ -65,18 +79,35 @@ class ModelProvisioner(
    * half-fetched completes only the half that is missing, which is worth more than it sounds: the two share a repo but not a size, and re-fetching
    * the multi-gigabyte half to recover the small one would be the whole cost of the cell.
    */
-  override fun ensureWeights(ref: Model, onStatus: (String) -> Unit): Result<String> =
+  override fun ensureWeights(ref: Model, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String> = contain {
     when (ref) {
-      is Model.GgufText -> ensureOne(ref.model.repo, ref.model.filename, onStatus)
-      is Model.GgufVision -> ensureOne(ref.model.repo, ref.model.filename, onStatus)
+      is Model.GgufText -> ensureOne(ref.model.repo, ref.model.filename, onStatus, isCancelled)
+      is Model.GgufVision -> ensureOne(ref.model.repo, ref.model.filename, onStatus, isCancelled)
     }
+  }
 
   /** Ensure the projector a vision [ref] names, or null when [ref] names none. */
-  override fun ensureMmproj(ref: Model, onStatus: (String) -> Unit): Result<String>? =
+  override fun ensureMmproj(ref: Model, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String>? =
     when (ref) {
       is Model.GgufText -> null
-      is Model.GgufVision -> ensureOne(ref.model.repo, ref.model.mmprojFilename, onStatus)
+      is Model.GgufVision -> contain { ensureOne(ref.model.repo, ref.model.mmprojFilename, onStatus, isCancelled) }
     }
+
+  /** Every seam throw becomes the Result failure the contract promises; nothing escapes to the runner before its per-cell try. */
+  @Suppress("TooGenericExceptionCaught") // the Result failure is the handling, for every seam
+  private fun contain(block: () -> Result<String>): Result<String> =
+    try {
+      block()
+    } catch (error: Error) {
+      throw error
+    } catch (error: Throwable) {
+      Result.failure(error)
+    }
+
+  /** One lock per coordinate, held across the presence check and the enqueue so two callers cannot both start the same transfer. */
+  private val keyLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+  private fun lockFor(key: String): Any = keyLocks.computeIfAbsent(key) { Any() }
 
   /**
    * Ensure one file, returning its resolved absolute path.
@@ -88,43 +119,66 @@ class ModelProvisioner(
    * 4. absent, which is enqueued.
    */
   @Suppress("ReturnCount") // the already-present arm and the two ways starting a transfer fails, each returning its own reason
-  private fun ensureOne(repo: HfRepo, filename: GgufFilename, onStatus: (String) -> Unit): Result<String> {
+  private fun ensureOne(repo: HfRepo, filename: GgufFilename, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String> {
+    if (isCancelled()) return Result.failure(IllegalStateException("The download for $filename was cancelled"))
     val relative = LocalStorage.modelRelativePath(repo.reference, filename.toString())
-    resolvePath(relative)?.let {
-      return Result.success(it)
-    }
-
     val key = relative
-    val existing = records().firstOrNull { it.key == key }
-    when {
-      existing?.state == DownloadWorker.STATE_PAUSED -> {
-        onStatus("Resuming ${filename}")
-        downloads.resume(key)
+    // Check and enqueue under one per-key lock: two callers that both observe no record otherwise race into enqueue, and the loser fails with
+    // already downloading instead of joining the transfer the winner started. The wait itself stays outside the lock so a joiner polls, not blocks.
+    synchronized(lockFor(key)) {
+      if (isCancelled()) return Result.failure(IllegalStateException("The download for $filename was cancelled"))
+      resolvePath(relative)?.let { path ->
+        // A 0-byte file is a truncated write, not a present model: delete it and fall through to the fetch, matching what resolve promised.
+        if (fileLength(path) > 0L) return Result.success(path)
+        File(path).delete()
       }
-      existing?.state == DownloadWorker.STATE_FAILED -> {
-        // A row this run has not tried yet, left failed by an earlier attempt. Resume rather than refuse: the reason it failed (no network, a
-        // full disk) is usually gone by the time a new run starts, and refusing would strand the device on a stale record until someone opened
-        // the app. A genuine repeat failure lands in the poll below and reports there.
-        onStatus("Retrying ${filename}")
-        downloads.resume(key)
-      }
-      existing != null -> onStatus("Waiting for ${filename}")
-      else -> {
-        onStatus("Downloading $filename")
-        // Through the coordinator's own parser rather than composing a URL here: it owns the `org/repo/file.gguf` form AND the per-segment URL
-        // encoding, and a second spelling of the second one would quietly break on the first filename that needs escaping.
-        val parsed = runCatching { DownloadCoordinator.parseDownloadInput("${repo.reference}/$filename") }
-        val input =
-          parsed.getOrElse {
-            return Result.failure(IllegalStateException("Could not resolve a download URL for $filename: ${it.message}"))
-          }
-        runCatching { downloads.enqueue(input.url, input.repo) }
-          .onFailure {
-            return Result.failure(IllegalStateException("Could not start the download for $filename: ${it.message}"))
-          }
+      // The resolver reads a truncated destination as absent, so the branch above never sees it; delete it here or the enqueue refuses it.
+      truncatedDestination(key)?.let { File(it).delete() }
+      val existing = records().firstOrNull { it.key == key }
+      when {
+        existing?.state == DownloadWorker.STATE_PAUSED -> {
+          onStatus("Resuming ${filename}")
+          runCatchingNonError { downloads.resume(key) }
+            .getOrElse {
+              return Result.failure(IllegalStateException("Could not resume the download for $filename: ${it.message}"))
+            }
+        }
+        existing?.state == DownloadWorker.STATE_FAILED -> {
+          // A row this run has not tried yet, left failed by an earlier attempt. Resume rather than refuse: the reason it failed (no network, a
+          // full disk) is usually gone by the time a new run starts, and refusing would strand the device on a stale record until someone opened
+          // the app. A genuine repeat failure lands in the poll below and reports there.
+          onStatus("Retrying ${filename}")
+          runCatchingNonError { downloads.resume(key) }
+            .getOrElse {
+              return Result.failure(IllegalStateException("Could not resume the download for $filename: ${it.message}"))
+            }
+        }
+        existing != null -> onStatus("Waiting for ${filename}")
+        else -> {
+          onStatus("Downloading $filename")
+          // Through the coordinator's own parser rather than composing a URL here: it owns the `org/repo[@revision]/file.gguf` form AND the
+          // per-segment URL encoding, and a second spelling of the second one would quietly break on the first filename that needs escaping.
+          val parsed = runCatchingNonError { DownloadCoordinator.parseDownloadInput("${repo.reference}/$filename") }
+          val input =
+            parsed.getOrElse {
+              return Result.failure(IllegalStateException("Could not resolve a download URL for $filename: ${it.message}"))
+            }
+          runCatchingNonError { downloads.enqueue(input.url, input.repo) }
+            .onFailure {
+              resolvePath(relative)
+                ?.takeIf { path -> fileLength(path) > 0L }
+                ?.let { path ->
+                  return Result.success(path)
+                }
+              // A record that appeared since the check means another caller won the race outside this provisioner: join its transfer below.
+              if (records().none { it.key == key }) {
+                return Result.failure(IllegalStateException("Could not start the download for $filename: ${it.message}"))
+              }
+            }
+        }
       }
     }
-    return await(key, filename, onStatus)
+    return await(key, filename, onStatus, isCancelled)
   }
 
   /**
@@ -137,27 +191,44 @@ class ModelProvisioner(
    * wait with no end, so it reports immediately instead of holding the run to the deadline. iOS draws the same distinction, and had to add
    * `hasReading` to its reachability seam to draw it correctly at launch.
    */
+  @Suppress("TooGenericExceptionCaught") // every seam throw becomes this call's failure; the Result contract is the handling
+  private fun await(key: String, filename: GgufFilename, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String> =
+    try {
+      awaitLoop(key, filename, onStatus, isCancelled)
+    } catch (error: InterruptedException) {
+      // Restore the flag the sleep consumed, so the runner thread still learns it was interrupted after reporting this cell failed.
+      Thread.currentThread().interrupt()
+      Result.failure(IllegalStateException("The download for $filename was interrupted"))
+    } catch (error: Error) {
+      throw error
+    } catch (error: Throwable) {
+      Result.failure(error)
+    }
+
   @Suppress("ReturnCount") // one return per terminal state; a single exit would need a sentinel to say which one was reached
-  private fun await(key: String, filename: GgufFilename, onStatus: (String) -> Unit): Result<String> {
-    val started = now()
+  private fun awaitLoop(key: String, filename: GgufFilename, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String> {
+    val started = polling.now()
     while (true) {
+      // Observed every poll: a cancel during a fetch must free the runner thread promptly, not at the transfer end or the deadline.
+      if (isCancelled()) return Result.failure(IllegalStateException("The download for $filename was cancelled"))
       val record = records().firstOrNull { it.key == key }
       val resolved = resolvePath(key)
       when {
-        // Present wins over any record state: the bytes are what the cell needs, and a row that has not been cleared yet is bookkeeping.
-        resolved != null -> return Result.success(resolved)
+        // Present wins over any record state: the bytes are what the cell needs, and a row that has not been cleared yet is bookkeeping. A 0-byte
+        // file is not present; it is a truncated write the poll must not bless.
+        resolved != null && fileLength(resolved) > 0L -> return Result.success(resolved)
         record == null -> return Result.failure(IllegalStateException("The download for $filename ended without producing a file"))
         record.state == DownloadWorker.STATE_FAILED ->
           return Result.failure(IllegalStateException("The download for $filename failed. Retry it from the Models tab."))
         record.state == DownloadWorker.STATE_WAITING_NETWORK && !isOnline() ->
           return Result.failure(IllegalStateException("$filename is waiting for a network this device does not have"))
-        now() - started > deadlineMillis ->
+        polling.now() - started > deadlineMillis ->
           return Result.failure(
             IllegalStateException("The download for $filename did not finish within ${deadlineMillis / MILLIS_PER_MINUTE} minutes")
           )
         else -> {
           onStatus("Downloading $filename")
-          sleep(pollMillis)
+          polling.sleep(polling.pollMillis)
         }
       }
     }

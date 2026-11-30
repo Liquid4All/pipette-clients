@@ -13,8 +13,6 @@
     <ID>CyclomaticComplexMethod:JobsScreen.kt$JobsScreen$private fun renderWizard(body: LinearLayout, step: Int)</ID>
     <ID>CyclomaticComplexMethod:JobsScreen.kt$JobsScreen$private fun resultsCard(manifest: JobManifest, payloads: Map&lt;String, JSONObject&gt;, metrics: Map&lt;String, CompletedRunMetric&gt;): View</ID>
     <ID>CyclomaticComplexMethod:LineRepeat.kt$LineRepeat$override fun check(bytes: ByteArray): Boolean</ID>
-    <ID>CyclomaticComplexMethod:LlamaBenchmark.kt$LlamaBenchmark$fun parseBenchmarkDef(jsonStr: String): BenchmarkDef</ID>
-    <ID>CyclomaticComplexMethod:LlamaBenchmark.kt$LlamaBenchmark$fun runEvalImpl(def: BenchmarkDef, model: LlamaModel, progress: BenchmarkProgressCallback?, readiness: BenchmarkCooldownCallback?): JSONObject</ID>
     <ID>CyclomaticComplexMethod:MainActivity.kt$MainActivity$private fun pocketModeView(jobId: String): View</ID>
     <ID>CyclomaticComplexMethod:NumericEnumeration.kt$NumericEnumeration$override fun check(bytes: ByteArray): Boolean</ID>
     <ID>CyclomaticComplexMethod:PromptSeed.kt$PromptSeed$fun buildPromptTextFrom(seed: String, targetTokens: Int, count: (String) -&gt; Int): String</ID>
@@ -38,14 +36,9 @@
     <ID>LoopWithTooManyJumpStatements:ResultSubmissionService.kt$ResultSubmissionService$for</ID>
     <ID>LoopWithTooManyJumpStatements:RuneAccumulator.kt$RuneAccumulator.Companion$for</ID>
     <ID>LoopWithTooManyJumpStatements:Thermal.kt$for</ID>
-    <ID>MagicNumber:BenchmarkCatalog.kt$BenchmarkCatalog$6</ID>
     <ID>MagicNumber:BenchmarkCatalog.kt$BenchmarkContextSize$14</ID>
     <ID>MagicNumber:BenchmarkCatalog.kt$BenchmarkContextSize$4096</ID>
     <ID>MagicNumber:BenchmarkCatalog.kt$BenchmarkContextSize$8192L</ID>
-    <ID>MagicNumber:BenchmarkDefinition.kt$BenchmarkType.EVAL$5</ID>
-    <ID>MagicNumber:BenchmarkDefinition.kt$BenchmarkType.MAX_MEMORY_USAGE$3</ID>
-    <ID>MagicNumber:BenchmarkDefinition.kt$BenchmarkType.VLM_EVAL$6</ID>
-    <ID>MagicNumber:BenchmarkDefinition.kt$BenchmarkType.VL_THROUGHPUT$4</ID>
     <ID>MagicNumber:CompletedResultsCsvExporter.kt$CompletedResultsCsvExporter$0.0001</ID>
     <ID>MagicNumber:CompletedResultsCsvExporter.kt$CompletedResultsCsvExporter$100.0</ID>
     <ID>MagicNumber:CompletedResultsCsvExporter.kt$CompletedResultsCsvExporter$1000.0</ID>
@@ -202,9 +195,8 @@
     <ID>MagicNumber:UiKit.kt$UiKit$999</ID>
     <ID>NestedBlockDepth:CyclicLineRepeat.kt$CyclicLineRepeat$override fun check(bytes: ByteArray): Boolean</ID>
     <ID>NestedBlockDepth:JobRunner.kt$JobRunner$private fun execute(jobId: String, flag: CancelFlag)</ID>
-    <ID>NestedBlockDepth:JobRunner.kt$JobRunner.Companion$fun planCells( models: List&lt;ModelFile&gt;, mmprojFiles: List&lt;ModelFile&gt;, benchmarks: List&lt;BenchmarkDefinition&gt;, selectedMmprojPaths: Set&lt;String&gt;, ): MutableList&lt;JobCell&gt;</ID>
+    <ID>NestedBlockDepth:JobRunner.kt$JobRunner.Companion$fun planCells( models: List&lt;ModelFile&gt;, mmprojFiles: List&lt;ModelFile&gt;, benchmarks: List&lt;CatalogBenchmark&gt;, selectedMmprojPaths: Set&lt;String&gt;, ): MutableList&lt;JobCell&gt;</ID>
     <ID>NestedBlockDepth:LineRepeat.kt$LineRepeat$override fun check(bytes: ByteArray): Boolean</ID>
-    <ID>NestedBlockDepth:LlamaBenchmark.kt$LlamaBenchmark$fun runEvalImpl(def: BenchmarkDef, model: LlamaModel, progress: BenchmarkProgressCallback?, readiness: BenchmarkCooldownCallback?): JSONObject</ID>
     <ID>NestedBlockDepth:LlamaBenchmark.kt$LlamaBenchmark$private fun runVlMeasurements( model: LlamaModel, mtmd: MtmdContext, promptWithMarker: String, width: Int, height: Int, decodeTokens: Int, benchmarkId: String, progress: BenchmarkProgressCallback?, readiness: BenchmarkCooldownCallback?, thermal: BenchmarkThermalCallback?, ): JSONObject</ID>
     <ID>NestedBlockDepth:NumericEnumeration.kt$NumericEnumeration$override fun check(bytes: ByteArray): Boolean</ID>
     <ID>NestedBlockDepth:ResultSubmissionService.kt$ResultSubmissionService$override fun submit(manifest: JobManifest, registration: RegistrationData): ResultSubmissionOutcome</ID>
@@ -243,7 +235,7 @@
     <ID>ReturnCount:SuffixProbe.kt$SuffixProbe$override fun check(bytes: ByteArray): Boolean</ID>
     <ID>ReturnCount:SuffixProbe.kt$SuffixProbe$override fun validate(): String?</ID>
     <ID>ReturnCount:Thermal.kt$fun parseAndroidThermalStatus(stdout: String): AndroidThermalStatus?</ID>
-    <ID>ThrowsCount:LlamaBenchmark.kt$LlamaBenchmark$fun runMaxMemoryUsage( def: BenchmarkDef, modelPath: String, nGpuLayers: Int, contextSize: Int, nUbatch: Int, loadMode: LlamacppLoadMode, onModelLoaded: ((Int) -&gt; Unit)? = null, ): JSONObject</ID>
+    <ID>ThrowsCount:LlamaBenchmark.kt$LlamaBenchmark$fun runMaxMemoryUsage( def: MaxMemoryUsageBenchmark, modelPath: String, nGpuLayers: Int, contextSize: Int, nUbatch: Int, loadMode: LlamacppLoadMode, onModelLoaded: ((Int) -&gt; Unit)? = null, ): JSONObject</ID>
     <ID>TooGenericExceptionCaught:EngineActor.kt$EngineActor$t: Throwable</ID>
     <ID>TooGenericExceptionCaught:JobRunner.kt$JobRunner$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:LlamaBenchmark.kt$LlamaBenchmark$err: Throwable</ID>

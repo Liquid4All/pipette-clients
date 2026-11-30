@@ -1,11 +1,16 @@
 package ai.liquid.pipette.headless
 
+import ai.liquid.pipette.BenchmarkSync
 import ai.liquid.pipette.ModelCatalog
 import ai.liquid.pipette.PipetteApp
 import ai.liquid.pipette.RunReadiness
 import android.app.Activity
 import android.os.Bundle
 import android.util.Log
+import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 
 /**
  * Intent-driven benchmark entry point (PIP-437), the Android counterpart to iOS's `HeadlessRunner`. Starts a run through the same
@@ -66,6 +71,12 @@ class HeadlessRunActivity : Activity() {
     // walks the job store and stats a payload per completed cell, and resolution reads what that walk returned. A consumer keyed on the sentinel
     // waits forever for a line an escaping throw would never print, so the guarantee has to sit at the one place every path passes through.
     val exit = runCatching { runHeadless() }.getOrElse { EXIT_FAILURE.also { _ -> log("FAILED ${HeadlessAct.reason(it)}") } }
+    // A dispatched network verb logs its own terminal lines and sentinel on completion (see [mutate]); this invocation is only the acceptance.
+    if (exit == DISPATCHED) {
+      setResult(activityResultFor(EXIT_OK))
+      finish()
+      return
+    }
     log(doneLine(exit))
     // The logged `exit=` and the Activity result code are deliberately different numbers. The log carries iOS's 0/1/2, which is the contract a CI
     // consumer greps for; the result code has to live in Android's space, where 0 is RESULT_CANCELED and -1 is RESULT_OK. Setting the exit code
@@ -211,29 +222,131 @@ class HeadlessRunActivity : Activity() {
   private fun mutate(container: ai.liquid.pipette.AppContainer, query: HeadlessCommand.Query): Int {
     val facts = HeadlessFacts.gather(query, container, packageName, ai.liquid.pipette.BuildConfig.BUILD_VERSION)
     val outcome = HeadlessMutate.resolve(query, facts)
-    val report = HeadlessAct.perform(outcome, container.storage, container.secrets, query.verb.spelling, getExternalFilesDir(null))
+    val appContext = applicationContext
+    val tools =
+      HeadlessAct.Tools(
+        storage = container.storage,
+        secrets = container.secrets,
+        // Adapter rather than making JobController implement the interface, which is how the container adapts DownloadCoordinator for
+        // ModelProvisioner: the controller is the app's run API and should not gain a second identity because one caller wants two of its methods.
+        runs =
+          object : HeadlessAct.Runs {
+            override fun resume(jobId: String) = container.jobController.resume(jobId)
+
+            override fun retryFailed(jobId: String) = container.jobController.retryFailed(jobId)
+          },
+        pulls =
+          HeadlessAct.Pulls { ref, spelling ->
+            // Acceptance logs inside begin after the in-flight slot is claimed so a duplicate pull does not emit PULLING before failing.
+            HeadlessPull.begin(ref, spelling, container.modelProvisioner, container.foregroundHold, ::log) { log("PULLING model='$spelling'") }
+          },
+        externalFilesDir = getExternalFilesDir(null),
+        benchmarkStore = container.benchmarkStore,
+        registers =
+          HeadlessAct.Registers { req ->
+            runBlocking(Dispatchers.IO) {
+              val result =
+                container.registrationService.register(
+                  serverUrl = req.serverUrl,
+                  organization = req.organization,
+                  contactEmail = req.contactEmail,
+                  preauthKey = req.preauthKey?.value,
+                  clientDetails = req.clientDetails,
+                  labels =
+                    if (req.deviceName != null || req.deviceFormFactor != null) {
+                      ai.liquid.pipette.DeviceLabels(deviceName = req.deviceName, deviceFormFactor = req.deviceFormFactor)
+                    } else {
+                      null
+                    },
+                )
+              // Populate the device's model short list immediately after registration, matching UI registration; best-effort so a catalog
+              // hiccup does not fail an already-saved registration.
+              container.storage
+                .loadRegistration()
+                ?.takeIf { it.clientId == result.clientId }
+                ?.let { reg ->
+                  runCatching {
+                      ai.liquid.pipette.ModelShortList.refresh(
+                        container.storage.modelListCacheFile,
+                        reg,
+                        container.storage::loadRegistration,
+                        ai.liquid.pipette.DeviceInfo.ramBytes(appContext),
+                      ) {
+                        container.managementClient.fetchDescriptorCatalog(it.serverUrl, it.clientId)
+                      }
+                    }
+                    .onFailure { if (it is Error) throw it }
+                }
+              result
+            }
+          },
+        submits =
+          HeadlessAct.Submits { manifest, registration ->
+            runBlocking(Dispatchers.IO) { container.submissionService.submit(manifest, registration) }
+          },
+        syncsCatalog =
+          HeadlessAct.SyncsCatalog { serverUrl ->
+            runBlocking(Dispatchers.IO) { BenchmarkSync.sync(serverUrl, container.benchmarkStore, container.managementClient) }
+          },
+        syncsModelCatalog =
+          HeadlessAct.SyncsModelCatalog { registration ->
+            runBlocking(Dispatchers.IO) {
+              // Report the current device profile (`PATCH /clients/me`) before fetching `GET /clients/me/descriptor-catalog`, matching
+              // `ShellViewModel.refreshProfileAndModelList` and iOS `ModelShortList.refreshExplicitly`, so headless devices (including
+              // imported identities or updated labels) receive models appropriate for this device.
+              runCatching { container.profileRefreshService.refresh() }.onFailure { if (it is Error) throw it }
+              val current =
+                container.storage.loadRegistration()?.takeIf { it.clientId == registration.clientId && it.serverUrl == registration.serverUrl }
+                  ?: return@runBlocking null
+              ai.liquid.pipette.ModelShortList.refresh(
+                container.storage.modelListCacheFile,
+                current,
+                container.storage::loadRegistration,
+                ai.liquid.pipette.DeviceInfo.ramBytes(appContext),
+              ) {
+                container.managementClient.fetchDescriptorCatalog(it.serverUrl, it.clientId)
+              }
+            }
+          },
+        updatesClientDetails =
+          HeadlessAct.UpdatesClientDetails { serverUrl, clientId, clientDetails ->
+            runBlocking(Dispatchers.IO) {
+              container.managementClient.updateMe(serverUrl, clientId, JSONObject().put("client_details", clientDetails)).clientDetails
+            }
+          },
+      )
+    // Network acts leave the main thread: registration, submission, catalog sync, and the client-details PATCH block on HTTP reads, and performing
+    // them in onCreate delays finish and the sentinel behind a stalled server, exposed to ANR and reclaim mid-write. The shape is models-pull's:
+    // hold the foreground service, dispatch, finish, and log the terminal lines on completion under the same tag. Local acts stay synchronous.
+    if (isNetworkOutcome(outcome)) {
+      return dispatchNetworkOutcome(container, query, outcome, tools)
+    }
+    val report = HeadlessAct.perform(outcome, tools, query.verb.spelling)
     report.lines.forEach { log(it) }
     logAuthEvent(query.verb, report.lines)
     return report.exit
   }
 
-  /**
-   * Mirror an identity key event into its own log stream.
-   *
-   * The custody verbs record a durable change to who this device *is*, which is worth reconstructing from the log months later, and [TAG] is the
-   * wrong place for it: that stream is one invocation's transcript, and a fleet script filtering it discards everything else. So the event goes to
-   * [AUTH_TAG] as well, matching iOS, which writes these two events to `AppLog.auth` on top of the console.
-   *
-   * **Only the first line**, and that is load-bearing for `auth-export`: its first line is the summary and its second is the bundle, so the key
-   * reaches one stream and not two. `HeadlessInspectTest` pins that order. For `auth-import` the first line is the whole event, whether it reads
-   * `IMPORTED`, `REFUSED` or `FAILED` — a refused import is as much worth recording as a performed one, since the refusal is what stood between a
-   * live identity and an overwrite.
-   *
-   * `auth-whoami` and `auth-me` are absent: they read and change nothing, so there is nothing to reconstruct.
-   */
-  private fun logAuthEvent(verb: HeadlessVerb, lines: List<String>) {
-    if (verb != HeadlessVerb.AUTH_EXPORT && verb != HeadlessVerb.AUTH_IMPORT) return
-    lines.firstOrNull()?.let { Log.i(AUTH_TAG, oneLine(it)) }
+  private fun dispatchNetworkOutcome(
+    container: ai.liquid.pipette.AppContainer,
+    query: HeadlessCommand.Query,
+    outcome: HeadlessMutate.Outcome,
+    tools: HeadlessAct.Tools,
+  ): Int {
+    val pkg = packageName
+    val version = ai.liquid.pipette.BuildConfig.BUILD_VERSION
+    return Companion.dispatchNetworkOutcome(
+      query = query,
+      outcome = outcome,
+      hold = container.foregroundHold,
+      log = ::log,
+      logAuth = ::logAuthEvent,
+      execute = { task -> dispatchExecutor.execute(task) },
+      resolveFresh = { HeadlessMutate.resolve(query, HeadlessFacts.gather(query, container, pkg, version)) },
+      perform = { fresh -> HeadlessAct.perform(fresh, tools, query.verb.spelling) },
+      beginSubmitting = { ai.liquid.pipette.SubmissionInFlight.begin() },
+      endSubmitting = { ai.liquid.pipette.SubmissionInFlight.end() },
+    )
   }
 
   /**
@@ -254,11 +367,17 @@ class HeadlessRunActivity : Activity() {
   @Suppress("DEPRECATION") // Bundle.get(String) is the only way to read a value of unknown type; the typed overloads need the type up front
   private fun stringExtra(extras: Bundle, key: String): String? = extras.get(key)?.toString()
 
-  private fun log(message: String) {
-    Log.i(TAG, "$LOG_PREFIX ${oneLine(message)}")
-  }
-
   companion object {
+    /**
+     * Every line this surface emits, from any thread.
+     *
+     * On the companion rather than the instance because `models-pull` reports from a background thread after the activity has finished, and a
+     * reference to the activity there would outlive it.
+     */
+    internal fun log(message: String) {
+      Log.i(TAG, "$LOG_PREFIX ${oneLine(message)}")
+    }
+
     private const val TAG = "pipette-headless"
 
     /**
@@ -268,6 +387,19 @@ class HeadlessRunActivity : Activity() {
      * this is the standing record of what happened to this device's identity. `adb logcat -s pipette-auth` is the whole query.
      */
     private const val AUTH_TAG = "pipette-auth"
+
+    private val AUTH_LOGGED_VERBS = setOf(HeadlessVerb.AUTH_EXPORT, HeadlessVerb.AUTH_IMPORT, HeadlessVerb.AUTH_REGISTER, HeadlessVerb.AUTH_RESET)
+
+    private fun logAuthEvent(verb: HeadlessVerb, lines: List<String>) {
+      if (verb !in AUTH_LOGGED_VERBS) return
+      lines.firstOrNull()?.let { Log.i(AUTH_TAG, oneLine(it)) }
+    }
+
+    /** [runHeadless] result for a verb dispatched to [dispatchExecutor]: the sentinel belongs to the completion, not to this invocation. */
+    const val DISPATCHED = -1
+
+    /** Bounded dispatch for network acts. Daemon threads: a stalled server must not keep the process alive on its own. */
+    private val dispatchExecutor = Executors.newFixedThreadPool(2) { work -> Thread(work, "headless-network").apply { isDaemon = true } }
 
     private const val LOG_PREFIX = "[HEADLESS]"
 
@@ -334,5 +466,94 @@ class HeadlessRunActivity : Activity() {
         EXIT_USAGE -> RESULT_USAGE
         else -> RESULT_REFUSED
       }
+
+    @Suppress("LongParameterList", "TooGenericExceptionCaught")
+    internal fun dispatchNetworkOutcome(
+      query: HeadlessCommand.Query,
+      outcome: HeadlessMutate.Outcome,
+      hold: (Boolean) -> Unit,
+      log: (String) -> Unit,
+      logAuth: (HeadlessVerb, List<String>) -> Unit,
+      execute: (() -> Unit) -> Unit,
+      resolveFresh: () -> HeadlessMutate.Outcome,
+      perform: (HeadlessMutate.Outcome) -> HeadlessAct.Report,
+      beginSubmitting: () -> Unit = {},
+      endSubmitting: () -> Unit = {},
+    ): Int {
+      val isSubmitting = isSubmittingOutcome(outcome)
+      hold(true)
+      if (isSubmitting) beginSubmitting()
+      log("ACCEPTED ${query.verb.spelling}")
+      var handedOff = false
+      try {
+        execute {
+          try {
+            val fresh = resolveFresh()
+            if (fresh !is HeadlessMutate.Outcome.Refused && identityClientId(fresh) != identityClientId(outcome)) {
+              val line = "REFUSED ${query.verb.spelling}: the identity changed after this invocation was accepted"
+              log(line)
+              logAuth(query.verb, listOf(line))
+              log(doneLine(EXIT_FAILURE))
+              return@execute
+            }
+            val report = perform(fresh)
+            report.lines.forEach(log)
+            logAuth(query.verb, report.lines)
+            log(doneLine(report.exit))
+          } catch (error: Throwable) {
+            HeadlessPull.rethrowFatalOrRestoreInterrupt(error)
+            val line = "FAILED ${query.verb.spelling}: ${HeadlessAct.reason(error)}"
+            log(line)
+            logAuth(query.verb, listOf(line))
+            log(doneLine(EXIT_FAILURE))
+          } finally {
+            if (isSubmitting) endSubmitting()
+            hold(false)
+            Thread.interrupted()
+          }
+        }
+        handedOff = true
+      } finally {
+        if (!handedOff) {
+          if (isSubmitting) endSubmitting()
+          hold(false)
+        }
+      }
+      return DISPATCHED
+    }
   }
 }
+
+private fun isSubmittingOutcome(outcome: HeadlessMutate.Outcome): Boolean =
+  outcome is HeadlessMutate.Outcome.SubmitJob || (outcome is HeadlessMutate.Outcome.Sync && outcome.registration != null && !outcome.catalogOnly)
+
+/**
+ * Whether [outcome] must not perform on the main thread: the network acts, plus reset and local seeding, whose catalog work now waits on the sync
+ * store lock a background sync can hold across network fetches. The wait belongs on the dispatch executor, not in onCreate.
+ */
+private fun isNetworkOutcome(outcome: HeadlessMutate.Outcome): Boolean =
+  when (outcome) {
+    is HeadlessMutate.Outcome.RegisterIdentity,
+    is HeadlessMutate.Outcome.SubmitJob,
+    is HeadlessMutate.Outcome.Sync,
+    is HeadlessMutate.Outcome.InitLocalBenchmarks,
+    is HeadlessMutate.Outcome.ImportIdentity,
+    is HeadlessMutate.Outcome.SetDevice,
+    is HeadlessMutate.Outcome.ResetIdentity -> true
+    else -> false
+  }
+
+/**
+ * The identity an outcome acts under: client id and server together, because the same client id on another server is another identity the signing key
+ * does not speak for. Null for outcomes that carry none.
+ */
+internal fun identityClientId(outcome: HeadlessMutate.Outcome): String? =
+  when (outcome) {
+    is HeadlessMutate.Outcome.RegisterIdentity -> null
+    is HeadlessMutate.Outcome.ResetIdentity -> outcome.clientId?.let { "$it@${outcome.serverUrl}" }
+    is HeadlessMutate.Outcome.SetDevice -> outcome.registration?.let { "${it.clientId}@${it.serverUrl}" }
+    is HeadlessMutate.Outcome.SubmitJob -> "${outcome.registration.clientId}@${outcome.registration.serverUrl}"
+    is HeadlessMutate.Outcome.Sync -> outcome.registration?.let { "${it.clientId}@${it.serverUrl}" }
+    is HeadlessMutate.Outcome.ImportIdentity -> "key:${outcome.observedKey?.value?.lowercase().orEmpty()}"
+    else -> null
+  }

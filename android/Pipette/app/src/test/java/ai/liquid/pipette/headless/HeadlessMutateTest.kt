@@ -1,5 +1,6 @@
 package ai.liquid.pipette.headless
 
+import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.IdentityBundle
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.ModelFile
@@ -19,6 +20,15 @@ import org.junit.Test
  * asserts the *target*, not just that something was returned.
  */
 class HeadlessMutateTest {
+
+  private val coordinate = "gguf-text://repo=LiquidAI/LFM2.5-230M-GGUF&path=LFM2.5-230M-Q4_0.gguf"
+
+  /** A manifest whose cells carry [statuses] in order, named `cell-0` upward, which is what the scope selection is asserted against. */
+  private fun jobWith(jobId: String, vararg statuses: CellRunStatus) =
+    HeadlessTestFixtures.manifest(jobId).also { manifest ->
+      manifest.cells.clear()
+      statuses.forEachIndexed { i, status -> manifest.cells += HeadlessTestFixtures.cell("cell-$i", status) }
+    }
 
   private fun model(name: String, repo: String? = "LiquidAI/LFM2.5-230M-GGUF") =
     ModelFile(name = name, path = "/models/$name", sizeBytes = 149_080_928L, hfRepo = repo, onDisk = true)
@@ -74,6 +84,15 @@ class HeadlessMutateTest {
     model: String? = null,
     bundle: String? = null,
     force: Boolean = false,
+    scope: String? = null,
+    organization: String? = null,
+    contactEmail: String? = null,
+    clientDetails: String? = null,
+    serverUrl: String? = null,
+    preauthKey: ai.liquid.pipette.PreauthKey? = null,
+    deviceName: String? = null,
+    deviceFormFactor: String? = null,
+    unsetDeviceName: Boolean = false,
   ) =
     HeadlessCommand.Query(
       verb = verb,
@@ -84,8 +103,17 @@ class HeadlessMutateTest {
       modelUri = model?.let { (ModelUri.parse(it) as ModelUri.Result.Ok).model },
       // As the parser sets it: the raw text, which is what a refusal quotes back.
       modelSpelling = model,
-      bundle = bundle,
+      bundle = bundle?.let { ai.liquid.pipette.BundleToken(it) },
       force = force,
+      scope = scope,
+      organization = organization,
+      contactEmail = contactEmail,
+      clientDetails = clientDetails,
+      serverUrl = serverUrl,
+      preauthKey = preauthKey,
+      deviceName = deviceName,
+      deviceFormFactor = deviceFormFactor,
+      unsetDeviceName = unsetDeviceName,
     )
 
   /** A real, restorable bundle, so an import test that expects to proceed is not passing on a refusal for some other reason. */
@@ -368,6 +396,132 @@ class HeadlessMutateTest {
   }
 
   /**
+   * `job run` with no scope resumes the paused cells, because that is the primary action on the paused job page. Defaulting to `failed` would
+   * silently retry cells a caller never mentioned, and `retryFailed` clears their artifacts on the way.
+   */
+  @Test
+  fun noScopeMeansResumeRatherThanRetry() {
+    val world = facts(manifests = listOf(jobWith("job-a", CellRunStatus.CANCELLED, CellRunStatus.FAILED)))
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "job-a"), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.RerunJob)
+    assertEquals(HeadlessMutate.RunScope.CANCELLED, (outcome as HeadlessMutate.Outcome.RerunJob).scope)
+    assertEquals("only the cancelled cell", setOf("cell-0"), outcome.cellIds)
+  }
+
+  /** `scope=failed` selects the other population, and nothing else. */
+  @Test
+  fun theFailedScopeSelectsOnlyFailedCells() {
+    val world = facts(manifests = listOf(jobWith("job-a", CellRunStatus.CANCELLED, CellRunStatus.FAILED, CellRunStatus.COMPLETED)))
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "job-a", scope = "failed"), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.RerunJob)
+    assertEquals(setOf("cell-1"), (outcome as HeadlessMutate.Outcome.RerunJob).cellIds)
+  }
+
+  /**
+   * A job with nothing in the scope is a refusal, not a failure.
+   *
+   * `retryFailed` and `rerunCells` answer an empty selection by throwing, which would surface as `FAILED job-run: No failed cells to retry` and carry
+   * the wrong exit code for a script deciding whether to move on.
+   */
+  @Test
+  fun aJobWithNothingInTheScopeIsRefused() {
+    val world = facts(manifests = listOf(jobWith("job-a", CellRunStatus.COMPLETED)))
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "job-a", scope = "failed"), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused && outcome.reason.contains("no failed cells"))
+  }
+
+  /** Re-running while a job runs is refused, for the reason every other mutating verb is: the runner owns the manifest it would rewrite. */
+  @Test
+  fun jobRunRefusesWhileAJobIsRunning() {
+    val world = facts(manifests = listOf(jobWith("job-a", CellRunStatus.CANCELLED)), running = true)
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "job-a"), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused && outcome.reason.contains("a job is running"))
+  }
+
+  /** And an unknown id still beats it, the ordering `deleteJob` argues for. */
+  @Test
+  fun jobRunReportsAnUnknownIdEvenWhileAJobRuns() {
+    val world = facts(manifests = listOf(jobWith("job-a", CellRunStatus.CANCELLED)), running = true)
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "nope"), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused && outcome.reason.contains("no job with id 'nope'"))
+  }
+
+  /**
+   * A pull is not guarded by a running job: it adds bytes rather than removing any, and the runner fetches through the same provisioner anyway.
+   *
+   * Asserted against a device that does *not* have the model, so this is the arm that would actually start a transfer during a run rather than the
+   * one that answers from the walk.
+   */
+  @Test
+  fun pullingIsAllowedWhileAJobIsRunning() {
+    val world = facts(models = emptyList(), running = true)
+
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = coordinate), world)
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.PullModel)
+  }
+
+  /**
+   * A model already here resolves to a listing, not a fetch, and one that is missing resolves to a fetch.
+   *
+   * The two are separate outcomes because they are answered differently: one synchronously from the walk, the other on a background thread minutes
+   * later. Deciding it here is what keeps that out of the act.
+   */
+  @Test
+  fun aPullResolvesToAListingOnlyWhenEverythingIsAlreadyHere() {
+    val here = facts(models = listOf(model("LFM2.5-230M-Q4_0.gguf")))
+    val absent = facts(models = emptyList())
+
+    val onDisk = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = coordinate), here)
+    val missing = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = coordinate), absent)
+
+    assertTrue("$onDisk", onDisk is HeadlessMutate.Outcome.ModelPresent)
+    assertEquals(listOf("LFM2.5-230M-Q4_0.gguf"), (onDisk as HeadlessMutate.Outcome.ModelPresent).files.map { it.name })
+    assertTrue("$missing", missing is HeadlessMutate.Outcome.PullModel)
+  }
+
+  /** A 0-byte file on disk resolves to a fetch, since a truncated or corrupted file cannot load. */
+  @Test
+  fun aPullResolvesToFetchWhenFileOnDiskHasZeroBytes() {
+    val zeroByte = facts(models = listOf(model("LFM2.5-230M-Q4_0.gguf").copy(sizeBytes = 0L)))
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = coordinate), zeroByte)
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.PullModel)
+  }
+
+  /** A vision coordinate missing its projector resolves to a fetch even if weights are on disk. */
+  @Test
+  fun aVisionPullResolvesToFetchWhenProjectorIsMissing() {
+    val visionCoord = "gguf-vision://repo=LiquidAI/LFM2.5-VL-GGUF&model=LFM2.5-VL-Q4_0.gguf&mmproj=mmproj-model-f16.gguf"
+    val onlyWeights = facts(models = listOf(model("LFM2.5-VL-Q4_0.gguf", repo = "LiquidAI/LFM2.5-VL-GGUF")))
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = visionCoord), onlyWeights)
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.PullModel)
+  }
+
+  /** A vision coordinate with both weights and projector on disk resolves to present. */
+  @Test
+  fun aVisionPullResolvesToPresentWhenBothWeightsAndProjectorArePresent() {
+    val visionCoord = "gguf-vision://repo=LiquidAI/LFM2.5-VL-GGUF&model=LFM2.5-VL-Q4_0.gguf&mmproj=mmproj-model-f16.gguf"
+    val both =
+      facts(
+        models =
+          listOf(model("LFM2.5-VL-Q4_0.gguf", repo = "LiquidAI/LFM2.5-VL-GGUF"), model("mmproj-model-f16.gguf", repo = "LiquidAI/LFM2.5-VL-GGUF"))
+      )
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.MODELS_PULL, model = visionCoord), both)
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.ModelPresent)
+    assertEquals(2, (outcome as HeadlessMutate.Outcome.ModelPresent).files.size)
+  }
+
+  /**
    * Every MUTATE verb resolves to something, which is the guarantee [HeadlessMutate.resolve]'s `else` arm costs.
    *
    * A `when` over the five is not exhaustive over the enum, so a sixth mutating verb would compile and fall to the `else`, refusing at runtime with
@@ -394,6 +548,9 @@ class HeadlessMutateTest {
               name = "LFM2.5-230M-Q4_0.gguf",
               model = "gguf-text://repo=LiquidAI/LFM2.5-230M-GGUF&path=LFM2.5-230M-Q4_0.gguf",
               bundle = token(),
+              organization = "Liquid AI",
+              contactEmail = "ops@liquid.ai",
+              deviceName = "Pixel 10",
             ),
             world,
           )
@@ -446,7 +603,7 @@ class HeadlessMutateTest {
     val reason = (outcome as HeadlessMutate.Outcome.Refused).reason
     assertTrue("names the Keystore, got: $reason", reason.contains("Keystore"))
     assertTrue("sends the caller to a retry, got: $reason", reason.contains("Try again"))
-    assertTrue("names both identities, got: $reason", reason.endsWith(" client_id=ev1_a3f8c2d1 bundle_client_id=ev1_a3f8c2d1"))
+    assertTrue("names both identities, got: $reason", reason.endsWith(" client_id=\"ev1_a3f8c2d1\" bundle_client_id=\"ev1_a3f8c2d1\""))
   }
 
   /**
@@ -468,8 +625,8 @@ class HeadlessMutateTest {
     for (outcome in refusals) {
       assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused)
       val reason = (outcome as HeadlessMutate.Outcome.Refused).reason
-      assertTrue("the protected identity, got: $reason", reason.contains(" client_id=ev1_a3f8c2d1"))
-      assertTrue("the offered identity, got: $reason", reason.contains(" bundle_client_id=ev1_a3f8c2d1"))
+      assertTrue("the protected identity, got: $reason", reason.contains(" client_id=\"ev1_a3f8c2d1\""))
+      assertTrue("the offered identity, got: $reason", reason.contains(" bundle_client_id=\"ev1_a3f8c2d1\""))
     }
   }
 
@@ -481,7 +638,7 @@ class HeadlessMutateTest {
     assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused)
     val reason = (outcome as HeadlessMutate.Outcome.Refused).reason
     assertFalse("no device id to name, got: $reason", reason.contains(" client_id="))
-    assertTrue("the bundle is still named, got: $reason", reason.contains(" bundle_client_id=ev1_a3f8c2d1"))
+    assertTrue("the bundle is still named, got: $reason", reason.contains(" bundle_client_id=\"ev1_a3f8c2d1\""))
   }
 
   /**
@@ -558,5 +715,152 @@ class HeadlessMutateTest {
 
     assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused)
     assertTrue((outcome as HeadlessMutate.Outcome.Refused).reason, outcome.reason.contains("a job is running"))
+  }
+
+  // ── auth-register, auth-reset, auth-set-device ──────────────────────────
+
+  @Test
+  fun registerResolvesAndRefusesWhenAlreadyRegisteredOrRunning() {
+    val ok =
+      HeadlessMutate.resolve(
+        query(
+          HeadlessVerb.AUTH_REGISTER,
+          organization = "Liquid AI",
+          contactEmail = "ops@liquid.ai",
+          clientDetails = "Pixel 9",
+          serverUrl = "https://pipette.liquid.ai/",
+        ),
+        facts(running = false),
+      )
+    assertEquals(
+      HeadlessMutate.Outcome.RegisterIdentity(
+        serverUrl = "https://pipette.liquid.ai",
+        organization = "Liquid AI",
+        contactEmail = "ops@liquid.ai",
+        clientDetails = "Pixel 9",
+        preauthKey = null,
+      ),
+      ok,
+    )
+
+    val refusedExisting =
+      HeadlessMutate.resolve(
+        query(HeadlessVerb.AUTH_REGISTER, organization = "Liquid AI", contactEmail = "ops@liquid.ai", clientDetails = "Pixel 9"),
+        facts(registration = HeadlessTestFixtures.registration()),
+      )
+    assertTrue("$refusedExisting", refusedExisting is HeadlessMutate.Outcome.Refused && refusedExisting.reason.contains("already holds an identity"))
+
+    val refusedRunning =
+      HeadlessMutate.resolve(
+        query(HeadlessVerb.AUTH_REGISTER, organization = "Liquid AI", contactEmail = "ops@liquid.ai", clientDetails = "Pixel 9"),
+        facts(running = true),
+      )
+    assertTrue("$refusedRunning", refusedRunning is HeadlessMutate.Outcome.Refused && refusedRunning.reason.contains("a job is running"))
+  }
+
+  @Test
+  fun resetRefusesWithoutForceWhenUnsubmittedResultsExist() {
+    val reg = HeadlessTestFixtures.registration()
+    val worldWithUnsubmitted = facts(registration = reg).copy(unsubmittedResults = 2)
+    val unforced = HeadlessMutate.resolve(query(HeadlessVerb.AUTH_RESET, force = false), worldWithUnsubmitted)
+    assertTrue("$unforced", unforced is HeadlessMutate.Outcome.Refused && unforced.reason.contains("force=1"))
+
+    val forced = HeadlessMutate.resolve(query(HeadlessVerb.AUTH_RESET, force = true), worldWithUnsubmitted)
+    assertEquals(
+      HeadlessMutate.Outcome.ResetIdentity(clientId = reg.clientId, serverUrl = reg.serverUrl, remoteBenchmarks = 0, unsubmitted = 2),
+      forced,
+    )
+  }
+
+  @Test
+  fun setDeviceResolvesWhenAtLeastOneFieldIsPresent() {
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.AUTH_SET_DEVICE, deviceName = "Pixel 10", deviceFormFactor = "phone"), facts())
+    assertEquals(
+      HeadlessMutate.Outcome.SetDevice(
+        deviceName = "Pixel 10",
+        deviceFormFactor = ai.liquid.pipette.plantypes.DeviceFormFactor.PHONE,
+        clientDetails = null,
+        registration = null,
+      ),
+      outcome,
+    )
+  }
+
+  // ── job-submit, sync, benchmarks-init-local ─────────────────────────────
+
+  /** An unknown scope from a direct Query is a refusal, not a throw out of resolve. */
+  @Test
+  fun anUnknownScopeIsRefusedRatherThanThrown() {
+    val manifest = jobWith("job-1", CellRunStatus.CANCELLED)
+    val outcome = HeadlessMutate.resolve(query(HeadlessVerb.JOB_RUN, jobId = "job-1", scope = "bogus"), facts(manifests = listOf(manifest)))
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused && outcome.reason.contains("unknown scope"))
+  }
+
+  /** Submitting while a job runs refuses, like the identity writes: two submitters must not POST the same cells. */
+  @Test
+  fun submitIsRefusedWhileAJobRuns() {
+    val manifest = jobWith("job-1", CellRunStatus.COMPLETED)
+    val outcome =
+      HeadlessMutate.resolve(
+        query(HeadlessVerb.JOB_SUBMIT, jobId = "job-1"),
+        facts(
+          manifests = listOf(manifest),
+          running = true,
+          registration = HeadlessTestFixtures.registration(),
+          privateKeyHex = PrivateKeyHex("ab".repeat(32)),
+        ),
+      )
+
+    assertTrue("$outcome", outcome is HeadlessMutate.Outcome.Refused && outcome.reason.contains("a job is running"))
+  }
+
+  @Test
+  fun jobSubmitRequiresUsableIdentity() {
+    val manifest = jobWith("job-1", CellRunStatus.COMPLETED)
+    val unregistered = facts(manifests = listOf(manifest), registration = null).copy(registered = false)
+    val refusedUnreg = HeadlessMutate.resolve(query(HeadlessVerb.JOB_SUBMIT, jobId = "job-1"), unregistered)
+    assertTrue("$refusedUnreg", refusedUnreg is HeadlessMutate.Outcome.Refused)
+
+    val reg = HeadlessTestFixtures.registration()
+    val registered = facts(manifests = listOf(manifest), registration = reg, privateKeyHex = HeadlessTestFixtures.privateKeyHex())
+    val ok = HeadlessMutate.resolve(query(HeadlessVerb.JOB_SUBMIT, jobId = "job-1"), registered)
+    assertEquals(HeadlessMutate.Outcome.SubmitJob(manifest, reg), ok)
+  }
+
+  @Test
+  fun syncResolvesWithAndWithoutRegistration() {
+    val manifest = jobWith("job-1", CellRunStatus.COMPLETED)
+    val unregistered = facts(manifests = listOf(manifest), registration = null).copy(registered = false)
+    // Unregistered with a named server: catalog-only, as the CLI and iOS pull the public catalog and skip the authenticated phases.
+    val syncUnreg = HeadlessMutate.resolve(query(HeadlessVerb.SYNC, serverUrl = "https://pipette.liquid.ai/"), unregistered)
+    assertTrue(syncUnreg is HeadlessMutate.Outcome.Sync && syncUnreg.catalogOnly && syncUnreg.registration == null)
+    val syncNoServer = HeadlessMutate.resolve(query(HeadlessVerb.SYNC), unregistered)
+    assertTrue(syncNoServer is HeadlessMutate.Outcome.Refused && syncNoServer.reason.contains("no registration"))
+
+    val reg = HeadlessTestFixtures.registration()
+    val registered = facts(manifests = listOf(manifest), registration = reg, privateKeyHex = HeadlessTestFixtures.privateKeyHex())
+    assertEquals(
+      HeadlessMutate.Outcome.Sync(serverUrl = reg.serverUrl, manifests = listOf(manifest), registration = reg),
+      HeadlessMutate.resolve(query(HeadlessVerb.SYNC), registered),
+    )
+
+    val override = HeadlessMutate.resolve(query(HeadlessVerb.SYNC, serverUrl = "https://other.example"), registered)
+    assertTrue(override is HeadlessMutate.Outcome.Refused && override.reason.contains("registered server"))
+
+    // A different port is a different server, not a respelling.
+    val otherPort = HeadlessMutate.resolve(query(HeadlessVerb.SYNC, serverUrl = "https://pipette.liquid.ai:8443"), registered)
+    assertTrue(otherPort is HeadlessMutate.Outcome.Refused && otherPort.reason.contains("registered server"))
+
+    // A case respelling of the registered server is the same server, not a disagreement.
+    val respelled = HeadlessMutate.resolve(query(HeadlessVerb.SYNC, serverUrl = "HTTPS://PIPETTE.LIQUID.AI"), registered)
+    assertTrue(respelled is HeadlessMutate.Outcome.Sync)
+  }
+
+  @Test
+  fun benchmarksInitLocalResolves() {
+    assertEquals(HeadlessMutate.Outcome.InitLocalBenchmarks, HeadlessMutate.resolve(query(HeadlessVerb.BENCHMARKS_INIT_LOCAL), facts()))
+    // Seeding while a job runs refuses, like the submissions whose locality the seed set decides.
+    assertTrue(HeadlessMutate.resolve(query(HeadlessVerb.BENCHMARKS_INIT_LOCAL), facts(running = true)) is HeadlessMutate.Outcome.Refused)
   }
 }

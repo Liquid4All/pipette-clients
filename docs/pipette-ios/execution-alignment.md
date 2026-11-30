@@ -98,7 +98,7 @@ exceptions:
 | One sensor snapshot | `ThermalReading` | none; iOS sends no `device_apple_*` series, and `DeviceReadings` is its only snapshot |
 | Gate verdict | none (a `ReadinessGate` function) | `thermalOk` returns `Bool` |
 | Per-kind measurement | `execute/<type>.rs` | one function per kind in `LlamaExecute` / `MlxExecute` / `OnnxGenaiExecute` / `AFMRuntime` |
-| Repetition count | `REPS` | `BenchmarkMeasurement.reps` |
+| Repetition count | `REPS`, `reps` | `BenchmarkMeasurement.defaultReps`, `reps(_:)` |
 | Prompt construction | `build_prompt_text` | `PromptSeed.buildPromptText` |
 | Catalog pull | the first phase of `pipette sync` | `pullRemoteBenchmarks` |
 | Claim loop | `pipette worker` | `PlannerWorker`; headless `worker`, alias `settings run` |
@@ -116,7 +116,7 @@ platform; a few are choices, and say why.
 CLI's installers (docker, uv, an MLX virtualenv, an archive) have no phone
 equivalent, so there is no `runtimes pull/remove/catalog/flavors`, no runtime
 phase in the sweep, and capabilities come from build constants. The CLI's
-`require_desktop_runtime` is inverted: `Runtime` cannot decode a desktop
+`require_runnable_runtime` is inverted: `Runtime` cannot decode a desktop
 runtime, so iOS refuses one at claim time.
 
 **No workspace root and no `init`.** The data root is fixed and created at
@@ -351,6 +351,14 @@ its coverage table.
   a refused variant must fail to decode) and checks the derived files.
   `ios/contract-differences.json` names the fields iOS reads differently on
   purpose.
+- **Kotlin, at test time.** The Android app's `ContractTest`
+  (`android/Pipette/app/src/test/java/ai/liquid/pipette/plantypes/`) holds the
+  `kotlinx.serialization` mirror in `plantypes/` to the same examples, with the
+  same five checks and its own `android/contract-refusals.json` and
+  `android/contract-differences.json`. Kotlin reads the variant names off the
+  serializers, so where Swift has generated switches it has a sixth test,
+  `everyVariantTheCrateHasIsMirroredOrRefused`, with nothing generated to go
+  stale.
 
 ## Deferred
 

@@ -268,6 +268,7 @@ fn dispatch(
     match &req.benchmark {
         BenchmarkDefinition::PrefillThroughput(benchmark) => prefill_throughput::run(
             benchmark,
+            req.reps,
             http_timeout,
             model,
             state,
@@ -276,6 +277,7 @@ fn dispatch(
         ),
         BenchmarkDefinition::DecodeThroughput(benchmark) => decode_throughput::run(
             benchmark,
+            req.reps,
             http_timeout,
             model,
             state,
@@ -284,6 +286,7 @@ fn dispatch(
         ),
         BenchmarkDefinition::EndToEndLatency(benchmark) => end_to_end_latency::run(
             benchmark,
+            req.reps,
             http_timeout,
             model,
             state,
@@ -659,15 +662,33 @@ mod batch_tests {
         observer: MeasurementObserver<'_>,
     ) -> anyhow::Result<RunResponse> {
         let response = match benchmark(cell, BatchSize::try_new(batch_size)?)? {
-            BenchmarkDefinition::PrefillThroughput(benchmark) => {
-                prefill_throughput::run(&benchmark, None, "m", state, readiness_gate, observer)
-            }
-            BenchmarkDefinition::DecodeThroughput(benchmark) => {
-                decode_throughput::run(&benchmark, None, "m", state, readiness_gate, observer)
-            }
-            BenchmarkDefinition::EndToEndLatency(benchmark) => {
-                end_to_end_latency::run(&benchmark, None, "m", state, readiness_gate, observer)
-            }
+            BenchmarkDefinition::PrefillThroughput(benchmark) => prefill_throughput::run(
+                &benchmark,
+                pipette_plan_types::DEFAULT_REPS,
+                None,
+                "m",
+                state,
+                readiness_gate,
+                observer,
+            ),
+            BenchmarkDefinition::DecodeThroughput(benchmark) => decode_throughput::run(
+                &benchmark,
+                pipette_plan_types::DEFAULT_REPS,
+                None,
+                "m",
+                state,
+                readiness_gate,
+                observer,
+            ),
+            BenchmarkDefinition::EndToEndLatency(benchmark) => end_to_end_latency::run(
+                &benchmark,
+                pipette_plan_types::DEFAULT_REPS,
+                None,
+                "m",
+                state,
+                readiness_gate,
+                observer,
+            ),
             other @ (BenchmarkDefinition::MaxMemoryUsage(_)
             | BenchmarkDefinition::Eval(_)
             | BenchmarkDefinition::VlThroughput(_)
@@ -716,12 +737,12 @@ mod batch_tests {
         assert_eq!(server.peak(), slots, "peak in flight");
         assert_eq!(
             server.completions(),
-            slots * (pipette_ops::measurement::REPS + 1),
+            slots * (pipette_plan_types::DEFAULT_REPS.get() + 1),
             "warm-up fills every slot, then one batch per rep"
         );
         assert_eq!(
             gate_calls.load(Ordering::SeqCst),
-            pipette_ops::measurement::REPS + 1,
+            pipette_plan_types::DEFAULT_REPS.get() + 1,
             "once before the prompt, once per rep, whatever the batch size"
         );
         let reported = match out.result_data {
@@ -853,6 +874,7 @@ mod batch_tests {
             "flavor": "cpu"
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             // Under a `models/` store, which the orphan label is read off.
             model: DeclaredBound::already_bound(bound_model(&dir.path().join("models"), false)?),
@@ -960,6 +982,7 @@ mod batch_tests {
             "flavor": flavor
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(bound_model(&dir.join("models"), false)?),
             runtime_flags: None,
@@ -1108,6 +1131,7 @@ mod batch_tests {
         std::fs::create_dir_all(python.parent().context("a venv python has a directory")?)?;
         std::fs::write(&python, "")?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::UvVllm(UvVllm {
                 server_version: UvServerVersion::try_new("0.11.0".to_owned())?,
                 build: UvBuild::try_new("cu129".to_owned())?,
@@ -1161,6 +1185,7 @@ mod batch_tests {
             "flavor": "cpu"
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(bound_model(&dir.path().join("models"), false)?),
             runtime_flags: None,
@@ -1228,6 +1253,7 @@ mod batch_tests {
                        "enable_thinking": true, "sources": ["https://huggingface.co/Qwen/Qwen3.5-4B"]},
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(bound_model(&dir.path().join("models"), false)?),
             runtime_flags: None,
@@ -1301,6 +1327,7 @@ mod batch_tests {
             "type": "torch", "source": "huggingface", "org": org, "repo_name": repo,
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound {
                 declared,
@@ -1362,6 +1389,7 @@ mod batch_tests {
             "samples": [{"id": "a", "messages": [{"role": "user", "content": "q"}]}],
         }))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(bound_model(&dir.path().join("models"), false)?),
             runtime_flags: Some(RuntimeFlags::VlmEvalUvVllmTorch {
@@ -1670,6 +1698,7 @@ echo "$@" > "$(dirname "$0")/argv"
             ..ExternalPrograms::at_missing_paths()
         };
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::UvVllm(UvVllm {
                 server_version: UvServerVersion::try_new("0.21.0".to_owned())?,
                 build: UvBuild::try_new(build.to_owned())?,

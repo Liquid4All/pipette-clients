@@ -28,7 +28,7 @@ use pipette_subprocess::{ExitError, ReadyError, StartError, Stopped};
 use crate::client::claim::UnrunnableClaimError;
 use crate::client::worker::timing::retry_with_backoff;
 use crate::error::{Error, Result};
-use crate::run::{ForeignOsError, HostNotReadyError};
+use crate::run::{ForeignOsError, HostNotReadyError, UnrunnableRuntimeError};
 
 /// Bind a success submission payload (serialized
 /// [`pipette_plan_types::BenchmarkSubmissionPayload`]) to its lease by stamping
@@ -185,6 +185,7 @@ pub fn failure_code(err: &anyhow::Error) -> Option<FailureCode> {
             || c.is::<ExtraRuntimeConfigurationError>()
             || c.is::<EvalContextError>()
             || c.is::<ForeignOsError>()
+            || c.is::<UnrunnableRuntimeError>()
             || matches!(c.downcast_ref(), Some(StartError::Spawn { .. }))
     }) {
         Some(FailureCode::HarnessError)
@@ -942,6 +943,15 @@ pub(crate) mod tests {
     )]
     #[case::a_spawn_ran_out_of_memory(
         spawn_ran_out_of_memory(),
+        true,
+        Some(FailureCode::HarnessError)
+    )]
+    #[case::a_runtime_this_build_cannot_run(
+        crate::run::require_runnable_runtime(&pipette_plan_types::Runtime::AppleFoundation(
+            Default::default()
+        ))
+        .err()
+        .map_or_else(|| anyhow::anyhow!("admitted"), anyhow::Error::from),
         true,
         Some(FailureCode::HarnessError)
     )]

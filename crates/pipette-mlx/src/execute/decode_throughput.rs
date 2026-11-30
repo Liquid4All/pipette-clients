@@ -25,6 +25,7 @@ use crate::{completions, server, tokenizer};
 
 pub(super) fn run(
     benchmark: &DecodeThroughputBenchmark,
+    reps: NonZeroUsize,
     venv_python: &ResolvedMlxPython,
     model_dir: &ResolvedMlxModel,
     readiness_gate: ReadinessGate,
@@ -72,7 +73,7 @@ pub(super) fn run(
     observer.outside(|| mlx_server.wait_ready(server::READY_TIMEOUT, ready))?;
     let result = measurement::decode(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -114,6 +115,7 @@ mod tests {
         let gated = Cell::new(false);
         let Err(err) = run(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             &ResolvedMlxPython::try_from(&bound_runtime(tmp.path())?)?,
             &ResolvedMlxModel::try_from(&bound_model(tmp.path(), false)?)?,
             &|| {

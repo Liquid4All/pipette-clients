@@ -28,6 +28,7 @@ use crate::server::{self, LoggingMarker, ServerCommandBuilder};
 )]
 pub fn run(
     benchmark: &VlThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: VlThroughputLlamacppCliStockToolsGgufVision,
     benchmark_flags: &BenchmarkFlagRef,
     program: &ResolvedLlamaServer,
@@ -110,7 +111,7 @@ pub fn run(
         // entry can require the same token counts from each.
         let mut result_data = measurement::vl_throughput(
             benchmark,
-            NonZeroUsize::try_from(measurement::REPS)?,
+            reps,
             readiness_gate,
             observer,
             MeasurementWarmup::Once,
@@ -343,11 +344,13 @@ mod tests {
         let gated = Cell::new(false);
         let Err(err) = run(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             runtime_flags,
             &BenchmarkFlagRef::from(
                 pipette_plan_types::BenchmarkFlags::VlThroughputLlamacppCliStockToolsGgufVision {
                     http_timeout_seconds: None,
                     attempt_timeout_seconds: None,
+                    repetitions: None,
                     readiness: None,
                 },
             ),
@@ -389,6 +392,7 @@ mod tests {
             BenchmarkFlags::VlThroughputLlamacppCliStockToolsGgufVision {
                 http_timeout_seconds: Some(PositiveSeconds::try_new(7)?),
                 attempt_timeout_seconds: None,
+                repetitions: None,
                 readiness: None,
             },
         ));

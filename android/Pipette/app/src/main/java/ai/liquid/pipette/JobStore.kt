@@ -1,5 +1,8 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkType
+
 /**
  * The persistence operations [JobRunner] needs while executing a job: manifest read/write, per-cell artifact cleanup on rerun, model-path resolution,
  * result payload writes, and the registration used to gate submission.
@@ -39,6 +42,9 @@ interface JobStore {
     benchmarkType: BenchmarkType,
     readinessPolicy: ReadinessPolicy,
     benchmarkCpuAffinity: CpuAffinitySnapshot? = null,
+    // The definition the cell ran, which becomes the submission's `benchmark_type` + `benchmark_params`. The crate makes that pair optional (an
+    // undeclared submission omits both keys), and null means exactly that; the runner always passes the cell's definition.
+    benchmark: BenchmarkDefinition? = null,
   )
 
   fun loadRegistration(): RegistrationData?

@@ -55,4 +55,23 @@ class RegisterBodyTest {
     assertFalse(body(preauthKey = " ").has("client_preauth_key"))
     assertEquals("client_preauth_k.s", body(preauthKey = "client_preauth_k.s").getString("client_preauth_key"))
   }
+
+  @Test
+  fun `applies device labels to registration profile`() {
+    val json =
+      registerBody(
+        "Example",
+        "user@example.com",
+        "Pixel 9",
+        "a3f8",
+        null,
+        ProfileRefreshService.profileUpdateBody(
+          ApplicationProvider.getApplicationContext(),
+          listOf("runtime:llama_cpp"),
+          DeviceLabels(deviceName = "Fleet Tablet 4", deviceFormFactor = ai.liquid.pipette.plantypes.DeviceFormFactor.TABLET),
+        ),
+      )
+    assertEquals("Fleet Tablet 4", json.getString("device_name"))
+    assertEquals("tablet", json.getString("device_form_factor"))
+  }
 }

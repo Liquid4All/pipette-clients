@@ -12,6 +12,7 @@ nonisolated extension LlamaExecute {
     static func vlThroughput(
         _ benchmark: VlThroughputBenchmark,
         _ vis: VisionInference,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -24,7 +25,7 @@ nonisolated extension LlamaExecute {
 
         let clock = ContinuousClock()
         return try await BenchmarkMeasurement.vlThroughput(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .once, ctx: vis
         ) { vis in
             vis.resetContext()

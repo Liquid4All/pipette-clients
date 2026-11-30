@@ -217,6 +217,27 @@ runtime `llamacpp-ios-pipette` is not representable as a URI; pass a JSON `--run
 
 …and the JSON does parse, but then fails with `is not a desktop CLI runtime`.
 
+### On an Android device
+
+The `pipette` binary pushed to a phone (`scripts/install-pipette.sh -t android`)
+is the same CLI, with the same commands and flags, but it runs only
+`llamacpp_cli_stock_tools`. A phone has no `docker` or `uv`, MLX is macOS-only,
+and OVMS publishes no Android build. `benchmarks run` and `runtimes pull` refuse
+the rest before anything is downloaded, naming what this build runs:
+
+```text
+runtime `uv_openvino` does not run on android; this build runs: llamacpp_cli_stock_tools
+```
+
+`runtimes catalog` still lists every runtime type on every platform, and its rows
+on stdout are the same everywhere, so a runbook or a script reads the same
+wherever it runs. On a phone, a listing of a runtime it cannot run adds one note
+on stderr:
+
+```text
+note: `uv_vllm` does not run on android; this build runs: llamacpp_cli_stock_tools. These refs are for another host.
+```
+
 ## Model ↔ runtime compatibility
 
 Checked before anything is downloaded. The accepted pairs are the arms of

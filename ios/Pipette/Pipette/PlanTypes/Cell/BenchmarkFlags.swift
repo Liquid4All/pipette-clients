@@ -44,6 +44,8 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
     let modelType: ModelType
     /// The crate's `PositiveSeconds`: whole seconds, at least one.
     let attemptTimeoutSeconds: UInt64?
+    /// Measured reps; unset keeps `BenchmarkMeasurement.defaultReps`.
+    let repetitions: PositiveCount?
     var readiness: ReadinessOverrides?
 
     enum CodingKeys: String, CodingKey, CaseIterable {
@@ -51,6 +53,7 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
         case runtimeType = "runtime_type"
         case modelType = "model_type"
         case attemptTimeoutSeconds = "attempt_timeout_seconds"
+        case repetitions
         case readiness
         /// Obsolete; declared so `rejectUnknownFields` lets them through. Never read or written.
         case benchTimeoutObsolete = "bench_timeout_seconds"
@@ -70,15 +73,18 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
                 forKey: .attemptTimeoutSeconds, in: c,
                 debugDescription: "attempt_timeout_seconds must be at least 1")
         }
+        repetitions = try c.decodeIfPresent(PositiveCount.self, forKey: .repetitions)
         readiness = try c.decodeIfPresent(ReadinessOverrides.self, forKey: .readiness)
     }
 
     init(benchmarkType: BenchmarkType, runtimeType: RuntimeType, modelType: ModelType,
-         attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides? = nil) {
+         attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+         readiness: ReadinessOverrides? = nil) {
         self.benchmarkType = benchmarkType
         self.runtimeType = runtimeType
         self.modelType = modelType
         self.attemptTimeoutSeconds = attemptTimeoutSeconds
+        self.repetitions = repetitions
         self.readiness = readiness
     }
 
@@ -86,7 +92,7 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
         let axes = flags.axes
         self.init(benchmarkType: axes.benchmark, runtimeType: axes.runtime,
                   modelType: axes.model, attemptTimeoutSeconds: flags.attemptTimeout,
-                  readiness: flags.readiness)
+                  repetitions: flags.repetitions, readiness: flags.readiness)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -95,6 +101,7 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
         try c.encode(runtimeType.rawValue, forKey: .runtimeType)
         try c.encode(modelType.rawValue, forKey: .modelType)
         try c.encodeIfPresent(attemptTimeoutSeconds, forKey: .attemptTimeoutSeconds)
+        try c.encodeIfPresent(repetitions, forKey: .repetitions)
         try c.encodeIfPresent(readiness, forKey: .readiness)
     }
 
@@ -109,69 +116,89 @@ nonisolated struct BenchmarkFlagRef: Codable, Equatable, Sendable {
         // does not spawn.
         case (.vlSpecDecode, .llamacppIosPipette, .ggufVision):
             try deny(attemptTimeoutSeconds != nil, "attempt_timeout_seconds")
+            try deny(repetitions != nil, "repetitions")
             return .vlSpecDecodeLlamacppIosPipetteGgufVision(readiness: readiness)
         case (.vlSpecDecode, .llamacppIosPipette, .ggufVisionSpeculative):
             try deny(attemptTimeoutSeconds != nil, "attempt_timeout_seconds")
+            try deny(repetitions != nil, "repetitions")
             return .vlSpecDecodeLlamacppIosPipetteGgufVisionSpeculative(readiness: readiness)
         case (.prefillThroughput, .llamacppIosPipette, .ggufText):
             return .prefillThroughputLlamacppIosPipetteGgufText(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.decodeThroughput, .llamacppIosPipette, .ggufText):
             return .decodeThroughputLlamacppIosPipetteGgufText(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.endToEndLatency, .llamacppIosPipette, .ggufText):
             return .endToEndLatencyLlamacppIosPipetteGgufText(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.vlThroughput, .llamacppIosPipette, .ggufVision):
             return .vlThroughputLlamacppIosPipetteGgufVision(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.asrThroughput, .llamacppIosPipette, .ggufVision):
             return .asrThroughputLlamacppIosPipetteGgufVision(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.prefillThroughput, .mlxIosPipette, .mlx):
             return .prefillThroughputMlxIosPipetteMlx(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.decodeThroughput, .mlxIosPipette, .mlx):
             return .decodeThroughputMlxIosPipetteMlx(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.endToEndLatency, .mlxIosPipette, .mlx):
             return .endToEndLatencyMlxIosPipetteMlx(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.prefillThroughput, .onnxGenaiIosPipette, .onnxGenai):
             return .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.decodeThroughput, .onnxGenaiIosPipette, .onnxGenai):
             return .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.endToEndLatency, .onnxGenaiIosPipette, .onnxGenai):
             return .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         // The memory cells take the attempt limit alone, since they do not gate.
         case (.maxMemoryUsage, .llamacppIosPipette, .ggufText):
             try deny(readiness != nil, "readiness")
+            try deny(repetitions != nil, "repetitions")
             return .maxMemoryUsageLlamacppIosPipetteGgufText(
                 attemptTimeoutSeconds: attemptTimeoutSeconds)
         case (.maxMemoryUsage, .mlxIosPipette, .mlx):
             try deny(readiness != nil, "readiness")
+            try deny(repetitions != nil, "repetitions")
             return .maxMemoryUsageMlxIosPipetteMlx(attemptTimeoutSeconds: attemptTimeoutSeconds)
         case (.maxMemoryUsage, .onnxGenaiIosPipette, .onnxGenai):
             try deny(readiness != nil, "readiness")
+            try deny(repetitions != nil, "repetitions")
             return .maxMemoryUsageOnnxGenaiIosPipetteOnnxGenai(
                 attemptTimeoutSeconds: attemptTimeoutSeconds)
         case (.vlMaxMemory, .llamacppIosPipette, .ggufVision):
             try deny(readiness != nil, "readiness")
+            try deny(repetitions != nil, "repetitions")
             return .vlMaxMemoryLlamacppIosPipetteGgufVision(
                 attemptTimeoutSeconds: attemptTimeoutSeconds)
         case (.asrMaxMemory, .llamacppIosPipette, .ggufVision):
             try deny(readiness != nil, "readiness")
+            try deny(repetitions != nil, "repetitions")
             return .asrMaxMemoryLlamacppIosPipetteGgufVision(
                 attemptTimeoutSeconds: attemptTimeoutSeconds)
         case (.decodeThroughput, .appleFoundation, .appleFoundationText):
             return .decodeThroughputAppleFoundationAppleFoundationText(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         case (.endToEndLatency, .appleFoundation, .appleFoundationText):
             return .endToEndLatencyAppleFoundationAppleFoundationText(
-                attemptTimeoutSeconds: attemptTimeoutSeconds, readiness: readiness)
+                attemptTimeoutSeconds: attemptTimeoutSeconds, repetitions: repetitions,
+                readiness: readiness)
         default:
             throw .noSuchCombination(
                 benchmark: benchmarkType, runtime: runtimeType, model: modelType)
@@ -206,42 +233,55 @@ nonisolated enum BenchmarkFlagsError: Error, Equatable, LocalizedError {
 }
 
 /// The resolved `BenchmarkFlags` variant for an iOS cell. The timing cells carry the attempt
-/// limit and the readiness gate, the memory cells the limit alone, the corpus cells the
-/// gate alone. An unset limit keeps the default (`Attempt.limit`).
+/// limit, the rep count and the readiness gate, the memory cells the limit alone, the corpus
+/// cells the gate alone. An unset limit keeps the default (`Attempt.limit`).
 nonisolated enum BenchmarkFlags: Equatable, Sendable {
     case vlSpecDecodeLlamacppIosPipetteGgufVision(readiness: ReadinessOverrides?)
     case vlSpecDecodeLlamacppIosPipetteGgufVisionSpeculative(readiness: ReadinessOverrides?)
     case prefillThroughputLlamacppIosPipetteGgufText(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case decodeThroughputLlamacppIosPipetteGgufText(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case endToEndLatencyLlamacppIosPipetteGgufText(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case vlThroughputLlamacppIosPipetteGgufVision(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case asrThroughputLlamacppIosPipetteGgufVision(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case prefillThroughputMlxIosPipetteMlx(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case decodeThroughputMlxIosPipetteMlx(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case endToEndLatencyMlxIosPipetteMlx(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case prefillThroughputOnnxGenaiIosPipetteOnnxGenai(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case decodeThroughputOnnxGenaiIosPipetteOnnxGenai(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case maxMemoryUsageLlamacppIosPipetteGgufText(attemptTimeoutSeconds: UInt64?)
     case maxMemoryUsageMlxIosPipetteMlx(attemptTimeoutSeconds: UInt64?)
     case maxMemoryUsageOnnxGenaiIosPipetteOnnxGenai(attemptTimeoutSeconds: UInt64?)
     case vlMaxMemoryLlamacppIosPipetteGgufVision(attemptTimeoutSeconds: UInt64?)
     case asrMaxMemoryLlamacppIosPipetteGgufVision(attemptTimeoutSeconds: UInt64?)
     case decodeThroughputAppleFoundationAppleFoundationText(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
     case endToEndLatencyAppleFoundationAppleFoundationText(
-        attemptTimeoutSeconds: UInt64? = nil, readiness: ReadinessOverrides?)
+        attemptTimeoutSeconds: UInt64? = nil, repetitions: PositiveCount? = nil,
+        readiness: ReadinessOverrides?)
 
     var axes: FlagAxes {
         switch self {
@@ -287,19 +327,19 @@ nonisolated enum BenchmarkFlags: Equatable, Sendable {
         switch self {
         case let .vlSpecDecodeLlamacppIosPipetteGgufVision(value),
              let .vlSpecDecodeLlamacppIosPipetteGgufVisionSpeculative(value),
-             let .prefillThroughputLlamacppIosPipetteGgufText(_, value),
-             let .decodeThroughputLlamacppIosPipetteGgufText(_, value),
-             let .endToEndLatencyLlamacppIosPipetteGgufText(_, value),
-             let .vlThroughputLlamacppIosPipetteGgufVision(_, value),
-             let .asrThroughputLlamacppIosPipetteGgufVision(_, value),
-             let .prefillThroughputMlxIosPipetteMlx(_, value),
-             let .decodeThroughputMlxIosPipetteMlx(_, value),
-             let .endToEndLatencyMlxIosPipetteMlx(_, value),
-             let .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(_, value),
-             let .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(_, value),
-             let .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(_, value),
-             let .decodeThroughputAppleFoundationAppleFoundationText(_, value),
-             let .endToEndLatencyAppleFoundationAppleFoundationText(_, value):
+             let .prefillThroughputLlamacppIosPipetteGgufText(_, _, value),
+             let .decodeThroughputLlamacppIosPipetteGgufText(_, _, value),
+             let .endToEndLatencyLlamacppIosPipetteGgufText(_, _, value),
+             let .vlThroughputLlamacppIosPipetteGgufVision(_, _, value),
+             let .asrThroughputLlamacppIosPipetteGgufVision(_, _, value),
+             let .prefillThroughputMlxIosPipetteMlx(_, _, value),
+             let .decodeThroughputMlxIosPipetteMlx(_, _, value),
+             let .endToEndLatencyMlxIosPipetteMlx(_, _, value),
+             let .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(_, _, value),
+             let .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(_, _, value),
+             let .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(_, _, value),
+             let .decodeThroughputAppleFoundationAppleFoundationText(_, _, value),
+             let .endToEndLatencyAppleFoundationAppleFoundationText(_, _, value):
             value
         case .maxMemoryUsageLlamacppIosPipetteGgufText, .maxMemoryUsageMlxIosPipetteMlx,
              .maxMemoryUsageOnnxGenaiIosPipetteOnnxGenai, .vlMaxMemoryLlamacppIosPipetteGgufVision,
@@ -312,19 +352,19 @@ nonisolated enum BenchmarkFlags: Equatable, Sendable {
     /// keeps the default.
     var attemptTimeout: UInt64? {
         switch self {
-        case let .prefillThroughputLlamacppIosPipetteGgufText(value, _),
-             let .decodeThroughputLlamacppIosPipetteGgufText(value, _),
-             let .endToEndLatencyLlamacppIosPipetteGgufText(value, _),
-             let .vlThroughputLlamacppIosPipetteGgufVision(value, _),
-             let .asrThroughputLlamacppIosPipetteGgufVision(value, _),
-             let .prefillThroughputMlxIosPipetteMlx(value, _),
-             let .decodeThroughputMlxIosPipetteMlx(value, _),
-             let .endToEndLatencyMlxIosPipetteMlx(value, _),
-             let .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(value, _),
-             let .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(value, _),
-             let .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(value, _),
-             let .decodeThroughputAppleFoundationAppleFoundationText(value, _),
-             let .endToEndLatencyAppleFoundationAppleFoundationText(value, _),
+        case let .prefillThroughputLlamacppIosPipetteGgufText(value, _, _),
+             let .decodeThroughputLlamacppIosPipetteGgufText(value, _, _),
+             let .endToEndLatencyLlamacppIosPipetteGgufText(value, _, _),
+             let .vlThroughputLlamacppIosPipetteGgufVision(value, _, _),
+             let .asrThroughputLlamacppIosPipetteGgufVision(value, _, _),
+             let .prefillThroughputMlxIosPipetteMlx(value, _, _),
+             let .decodeThroughputMlxIosPipetteMlx(value, _, _),
+             let .endToEndLatencyMlxIosPipetteMlx(value, _, _),
+             let .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(value, _, _),
+             let .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(value, _, _),
+             let .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(value, _, _),
+             let .decodeThroughputAppleFoundationAppleFoundationText(value, _, _),
+             let .endToEndLatencyAppleFoundationAppleFoundationText(value, _, _),
              let .maxMemoryUsageLlamacppIosPipetteGgufText(value),
              let .maxMemoryUsageMlxIosPipetteMlx(value),
              let .maxMemoryUsageOnnxGenaiIosPipetteOnnxGenai(value),
@@ -333,6 +373,32 @@ nonisolated enum BenchmarkFlags: Equatable, Sendable {
             value
         case .vlSpecDecodeLlamacppIosPipetteGgufVision,
              .vlSpecDecodeLlamacppIosPipetteGgufVisionSpeculative:
+            nil
+        }
+    }
+
+    /// The crate's `repetitions`: the measured reps. `nil` keeps the default.
+    var repetitions: PositiveCount? {
+        switch self {
+        case let .prefillThroughputLlamacppIosPipetteGgufText(_, value, _),
+             let .decodeThroughputLlamacppIosPipetteGgufText(_, value, _),
+             let .endToEndLatencyLlamacppIosPipetteGgufText(_, value, _),
+             let .vlThroughputLlamacppIosPipetteGgufVision(_, value, _),
+             let .asrThroughputLlamacppIosPipetteGgufVision(_, value, _),
+             let .prefillThroughputMlxIosPipetteMlx(_, value, _),
+             let .decodeThroughputMlxIosPipetteMlx(_, value, _),
+             let .endToEndLatencyMlxIosPipetteMlx(_, value, _),
+             let .prefillThroughputOnnxGenaiIosPipetteOnnxGenai(_, value, _),
+             let .decodeThroughputOnnxGenaiIosPipetteOnnxGenai(_, value, _),
+             let .endToEndLatencyOnnxGenaiIosPipetteOnnxGenai(_, value, _),
+             let .decodeThroughputAppleFoundationAppleFoundationText(_, value, _),
+             let .endToEndLatencyAppleFoundationAppleFoundationText(_, value, _):
+            value
+        case .vlSpecDecodeLlamacppIosPipetteGgufVision,
+             .vlSpecDecodeLlamacppIosPipetteGgufVisionSpeculative,
+             .maxMemoryUsageLlamacppIosPipetteGgufText, .maxMemoryUsageMlxIosPipetteMlx,
+             .maxMemoryUsageOnnxGenaiIosPipetteOnnxGenai, .vlMaxMemoryLlamacppIosPipetteGgufVision,
+             .asrMaxMemoryLlamacppIosPipetteGgufVision:
             nil
         }
     }

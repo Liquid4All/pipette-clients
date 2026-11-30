@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkType
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File

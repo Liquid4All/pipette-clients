@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.fakes.CatalogBenchmarks
 import ai.liquid.pipette.fakes.CpuAffinityFixtures.FOREGROUND
 import ai.liquid.pipette.fakes.CpuAffinityFixtures.TOP_APP
 import ai.liquid.pipette.fakes.CpuAffinityFixtures.snapshot
@@ -7,11 +8,15 @@ import ai.liquid.pipette.fakes.FakeBenchmarkEngine
 import ai.liquid.pipette.fakes.FakeJobStore
 import ai.liquid.pipette.fakes.FakeReadinessGate
 import ai.liquid.pipette.fakes.FakeResultSubmitter
+import ai.liquid.pipette.fakes.InMemoryBenchmarkStore
 import ai.liquid.pipette.fakes.JobRunnerFixtures.DECODE_ID
 import ai.liquid.pipette.fakes.JobRunnerFixtures.DECODE_TYPE
 import ai.liquid.pipette.fakes.JobRunnerFixtures.cell
 import ai.liquid.pipette.fakes.JobRunnerFixtures.directExecutor
 import ai.liquid.pipette.fakes.JobRunnerFixtures.runner
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.PlanJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -529,8 +534,82 @@ class JobRunnerTest {
   }
 
   @Test
+  fun theEngineIsHandedTheCatalogEntryAsTheServerSentIt() {
+    // `parameter_num_images` is a field the app never read, so the old re-encode from typed fields dropped it before the engine's VL guard could
+    // see it. The entry's own text is what both engine entry points now receive, keys in the server's order (the mirror's encoding would put
+    // `benchmark_type` first).
+    val vlEntry =
+      """{"benchmark_id":"vl_throughput_256x256_32_128","benchmark_type":"vl_throughput","parameter_image_width":256,""" +
+        """"parameter_image_height":256,"parameter_text_tokens":32,"parameter_decode_tokens":128,"parameter_num_images":1}"""
+    val memoryEntry = """{"benchmark_id":"max_memory_usage_512","benchmark_type":"max_memory_usage","parameter_prefill_tokens":512}"""
+    BenchmarkCatalog.load(InMemoryBenchmarkStore().apply { writeIndex("[$vlEntry,$memoryEntry]") })
+    try {
+      val store = FakeJobStore()
+      val engine = FakeBenchmarkEngine(resultJson = "{}")
+      val manifest =
+        JobManifest(
+          nGpuLayers = 99,
+          contextSize = 4096,
+          status = JobStatus.RUNNING,
+          cells =
+            mutableListOf(
+              cell("/m/vl.gguf", "vl_throughput_256x256_32_128", "vl_throughput").copy(mmprojPath = "/m/mmproj.gguf"),
+              // max_memory_usage runs on a fresh load, the other entry point.
+              cell("/m/vl.gguf", "max_memory_usage_512", "max_memory_usage"),
+            ),
+        )
+      store.saveJobManifest(manifest)
+
+      runner(store, engine).resume(manifest.jobId)
+
+      assertTrue(manifest.cells.all { it.runStatus == CellRunStatus.COMPLETED })
+      val vlRun = engine.runs.single { !it.fresh }
+      assertEquals(vlEntry, vlRun.benchmarkJson)
+      assertTrue(vlRun.benchmarkJson!!.contains("\"parameter_num_images\":1"))
+      assertEquals(memoryEntry, engine.runs.single { it.fresh }.benchmarkJson)
+    } finally {
+      BenchmarkCatalog.load(InMemoryBenchmarkStore())
+    }
+  }
+
+  /**
+   * The payload is handed the definition the engine ran, which is what its `benchmark_type` / `benchmark_params` declare: on both engine entry
+   * points, and the catalog's own definition (with the field the app never reads) rather than one rebuilt from the cell.
+   */
+  @Test
+  fun thePayloadIsHandedTheDefinitionTheCellRan() {
+    val vlEntry =
+      """{"benchmark_id":"vl_throughput_256x256_32_128","benchmark_type":"vl_throughput","parameter_image_width":256,""" +
+        """"parameter_image_height":256,"parameter_text_tokens":32,"parameter_decode_tokens":128,"parameter_num_images":1}"""
+    val memoryEntry = """{"benchmark_id":"max_memory_usage_512","benchmark_type":"max_memory_usage","parameter_prefill_tokens":512}"""
+    BenchmarkCatalog.load(InMemoryBenchmarkStore().apply { writeIndex("[$vlEntry,$memoryEntry]") })
+    try {
+      val store = FakeJobStore()
+      val manifest =
+        JobManifest(
+          nGpuLayers = 99,
+          contextSize = 4096,
+          status = JobStatus.RUNNING,
+          cells =
+            mutableListOf(
+              cell("/m/vl.gguf", "vl_throughput_256x256_32_128", "vl_throughput").copy(mmprojPath = "/m/mmproj.gguf"),
+              cell("/m/vl.gguf", "max_memory_usage_512", "max_memory_usage"),
+            ),
+        )
+      store.saveJobManifest(manifest)
+
+      runner(store, FakeBenchmarkEngine(resultJson = "{}")).resume(manifest.jobId)
+
+      val expected = listOf(vlEntry, memoryEntry).map { PlanJson.decodeFromString(BenchmarkDefinition.serializer(), it) }
+      assertEquals(expected.toSet(), store.payloadWrites.map { it.benchmark }.toSet())
+    } finally {
+      BenchmarkCatalog.load(InMemoryBenchmarkStore())
+    }
+  }
+
+  @Test
   fun liveCellLabelIsParamAwareAndUsesModelTail() {
-    fun labelCell(definition: BenchmarkDefinition) =
+    fun labelCell(definition: CatalogBenchmark) =
       JobCell(
         benchmarkId = definition.benchmarkId.toString(),
         benchmarkType = definition.benchmarkType,
@@ -538,13 +617,13 @@ class JobRunnerTest {
         modelName = "LiquidAI/LFM2.5-350M",
       )
 
-    val decode = BenchmarkDefinition.DecodeThroughput(BenchmarkId.parse(decodeId), 512, 100)
+    val decode = CatalogBenchmarks.decode(decodeId, 512, 100)
     assertEquals("Decode Throughput · 512→100 tok · LFM2.5-350M", JobRunner.liveCellLabel(labelCell(decode), decode))
 
-    val prefill = BenchmarkDefinition.PrefillThroughput(BenchmarkId.parse("prefill_throughput_512"), 512)
+    val prefill = CatalogBenchmarks.prefill("prefill_throughput_512", 512)
     assertEquals("Prefill Throughput · 512 tok · LFM2.5-350M", JobRunner.liveCellLabel(labelCell(prefill), prefill))
 
-    val vl = BenchmarkDefinition.VlThroughput(BenchmarkId.parse("vl_throughput_256x512_32_128"), 256, 512, 32, 128)
+    val vl = CatalogBenchmarks.vl("vl_throughput_256x512_32_128", 256, 512, 32, 128)
     assertEquals("Vision-Language Throughput · 256×512px · 32 tok · LFM2.5-350M", JobRunner.liveCellLabel(labelCell(vl), vl))
 
     // No typed definition: fall back to the wire type's display name (still param-free).

@@ -6,7 +6,6 @@ package ai.liquid.pipette.compose.jobs
 
 import ai.liquid.pipette.AccentKind
 import ai.liquid.pipette.BenchmarkCatalog
-import ai.liquid.pipette.BenchmarkType
 import ai.liquid.pipette.ByteFormat
 import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.CompletedResultsCsvExporter
@@ -25,6 +24,7 @@ import ai.liquid.pipette.ModelTemplateCatalog
 import ai.liquid.pipette.NewJobWizard
 import ai.liquid.pipette.PipetteApp
 import ai.liquid.pipette.ResultsGrid
+import ai.liquid.pipette.benchmarkTypeOrNull
 import ai.liquid.pipette.checkJobDownloadSpace
 import ai.liquid.pipette.compose.BenchmarkGroupUi
 import ai.liquid.pipette.compose.BenchmarkItemUi
@@ -46,7 +46,9 @@ import ai.liquid.pipette.compose.matchesSearch
 import ai.liquid.pipette.compose.shell.ShellViewModel
 import ai.liquid.pipette.modelDownloadSize
 import ai.liquid.pipette.pendingJobDownloads
+import ai.liquid.pipette.plantypes.BenchmarkType
 import ai.liquid.pipette.plural
+import ai.liquid.pipette.requiresVisionProjector
 import ai.liquid.pipette.thermalAccentKind
 import ai.liquid.pipette.thermalDescription
 import ai.liquid.pipette.thermalHeadroomLabel
@@ -947,7 +949,7 @@ class JobsViewModel(app: Application, shell: ShellViewModel) : ScreenViewModel(a
       .groupBy { it.benchmarkType }
       .toSortedMap(compareBy<String> { BenchmarkCatalog.typeRank(it) })
       .map { (type, items) ->
-        val isVlGroupDisabled = BenchmarkType.fromWire(type)?.requiresVisionProjector == true && !hasVlModelSelected
+        val isVlGroupDisabled = benchmarkTypeOrNull(type)?.requiresVisionProjector == true && !hasVlModelSelected
         val enabledItems = if (isVlGroupDisabled) emptyList() else items
         val allGroupSelected = enabledItems.isNotEmpty() && enabledItems.all { selectedBenchmarkIds.contains(it.benchmarkId.toString()) }
         val anySelected = items.any { selectedBenchmarkIds.contains(it.benchmarkId.toString()) }

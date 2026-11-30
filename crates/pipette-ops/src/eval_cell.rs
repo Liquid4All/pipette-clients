@@ -141,6 +141,7 @@ mod tests {
             .map(|i| json!({"id": format!("s{i}"), "messages": [{"role": "user", "content": "q"}]}))
             .collect();
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(Runtime::AppleFoundation(Default::default())),
             model: DeclaredBound::already_bound(Model::AppleFoundationText),
             runtime_flags: None,

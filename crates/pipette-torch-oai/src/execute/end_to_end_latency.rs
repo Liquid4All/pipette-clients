@@ -18,6 +18,7 @@ use crate::{completions, response, server::ServerState};
 
 pub(super) fn run(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     http_timeout: Option<PositiveSeconds>,
     model: &str,
     state: &ServerState,
@@ -48,6 +49,7 @@ pub(super) fn run(
     );
     let result_data = measure(
         benchmark,
+        reps,
         readiness_gate,
         observer,
         &http,
@@ -67,6 +69,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &EndToEndLatencyBenchmark,
+    reps: NonZeroUsize,
     readiness_gate: ReadinessGate,
     observer: MeasurementObserver<'_>,
     http: &HttpClient,
@@ -76,7 +79,7 @@ fn measure(
     let in_flight = benchmark.parameter_batch_size.in_flight()?;
     measurement::end_to_end(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -125,6 +128,7 @@ mod tests {
         let observer = MeasurementObserver::QUIET;
         let result = measure(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             &|| Ok(()),
             observer,
             &HttpClient::loopback("pipette", Duration::from_secs(5))?,
@@ -139,7 +143,10 @@ mod tests {
             "{result:?}"
         );
         let slots = usize::try_from(batch_size)?;
-        assert_eq!(completions.calls(), (measurement::REPS + 1) * slots);
+        assert_eq!(
+            completions.calls(),
+            (pipette_plan_types::DEFAULT_REPS.get() + 1) * slots
+        );
         Ok(())
     }
 }

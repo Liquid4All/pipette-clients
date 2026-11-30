@@ -42,6 +42,7 @@ pub fn run(
     match &req.benchmark {
         BenchmarkDefinition::VlThroughput(benchmark) => vl_throughput::run(
             benchmark,
+            req.reps,
             &req.benchmark_flags_ref()?,
             &launch()?,
             readiness_gate,
@@ -97,6 +98,7 @@ mod tests {
             .iter()
             .try_for_each(|name| std::fs::write(tmp.path().join(name), b"gguf"))?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(serde_json::from_value(serde_json::json!({
                 "type": "trt_edgellm", "source": "absolute_dir", "dir": tmp.path(),
                 "flavor": "jetson-orin-cuda-13"
@@ -135,6 +137,7 @@ mod tests {
     fn a_text_cell_is_refused_by_name() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let req = RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(serde_json::from_value(serde_json::json!({
                 "type": "trt_edgellm", "source": "absolute_dir", "dir": tmp.path(),
                 "flavor": "jetson-orin-cuda-13"

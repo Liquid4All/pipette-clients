@@ -31,6 +31,7 @@ use crate::{batched_bench, bench};
 )]
 pub fn run(
     benchmark: &DecodeThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: DecodeThroughputLlamacppCliStockToolsGgufText,
     flavor: &LlamaCppFlavor,
     program: &ResolvedLlamaBench,
@@ -47,7 +48,7 @@ pub fn run(
     let mut runs = Vec::new();
     let result = measurement::decode(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         warmup(flavor),
@@ -102,8 +103,13 @@ fn warmup(flavor: &LlamaCppFlavor) -> MeasurementWarmup {
 /// A batch: `llama-batched-bench` generating on `parameter_batch_size`
 /// sequences in lockstep past their untimed prompts, once per rep, read as
 /// their totals and the one time they share.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the request's parts, and the seams its entry takes"
+)]
 pub fn run_batched(
     benchmark: &DecodeThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: DecodeThroughputLlamacppCliStockToolsGgufText,
     program: &ResolvedLlamaBatchedBench,
     model: &ResolvedGgufTextModel,
@@ -128,7 +134,7 @@ pub fn run_batched(
     let mut runs = Vec::new();
     let result = measurement::decode(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Inline,

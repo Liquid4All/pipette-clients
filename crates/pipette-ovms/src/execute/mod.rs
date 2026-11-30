@@ -42,6 +42,7 @@ pub fn run(
             require_batchable(req, benchmark.parameter_batch_size, available_threads())?;
             prefill_throughput::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOvmsInstall::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -56,6 +57,7 @@ pub fn run(
             require_batchable(req, benchmark.parameter_batch_size, available_threads())?;
             decode_throughput::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOvmsInstall::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -70,6 +72,7 @@ pub fn run(
             require_batchable(req, benchmark.parameter_batch_size, available_threads())?;
             end_to_end_latency::run(
                 benchmark,
+                req.reps,
                 resolve_runtime_flags(req)?.try_into()?,
                 &ResolvedOvmsInstall::try_from(&req.runtime.bound)?,
                 &ResolvedOpenvinoModel::try_from(&req.model.bound)?,
@@ -224,6 +227,7 @@ mod tests {
         .into_iter()
         .try_for_each(|file| std::fs::write(ir.join(file), b""))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             model: DeclaredBound::already_bound(Model::Openvino(Openvino {
                 source: ModelSource::AbsoluteDir {
                     dir: AbsolutePath::try_new(ir.to_string_lossy().into_owned())?,

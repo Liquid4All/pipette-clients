@@ -6,6 +6,7 @@ import ai.liquid.pipette.BenchmarkStore
 class InMemoryBenchmarkStore : BenchmarkStore {
   var index: String? = null
   val details = mutableMapOf<String, String>()
+  val locals = mutableMapOf<String, String>()
   var syncState: String? = null
 
   override fun readIndex(): String? = index
@@ -29,5 +30,19 @@ class InMemoryBenchmarkStore : BenchmarkStore {
 
   override fun writeSyncState(json: String) {
     syncState = json
+  }
+
+  override fun readLocal(id: String): String? = locals[id]
+
+  override fun writeLocal(id: String, json: String) {
+    locals[id] = json
+  }
+
+  override fun readLocalAll(): List<String> = locals.entries.sortedBy { it.key }.map { it.value }
+
+  override fun clearRemote() {
+    index = null
+    details.clear()
+    syncState = null
   }
 }

@@ -35,6 +35,7 @@ use crate::server;
 )]
 pub(super) fn run(
     benchmark: &VlThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: VlUvOpenvinoOpenvino,
     python: &ResolvedOpenvinoPython,
     model: &ResolvedOpenvinoVlModel,
@@ -68,7 +69,15 @@ pub(super) fn run(
     let ready = server::ready(&url)?;
     // Off the clock: readiness waits out the model's compile.
     observer.outside(|| openvino_server.wait_ready(server::READY_TIMEOUT, ready))?;
-    let result = measure(benchmark, model, &url, timeout, readiness_gate, observer);
+    let result = measure(
+        benchmark,
+        reps,
+        model,
+        &url,
+        timeout,
+        readiness_gate,
+        observer,
+    );
     let (memory, _) = sampler.stop();
     let result_data = result.map_err(|err| err.context(openvino_server.stop_with_tail()))?;
     Ok(RunResponseBuilder::new(result_data)
@@ -81,6 +90,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &VlThroughputBenchmark,
+    reps: NonZeroUsize,
     model: &ResolvedOpenvinoVlModel,
     url: &str,
     timeout: Duration,
@@ -115,7 +125,7 @@ fn measure(
     // same counts from each rep.
     measurement::vl_throughput(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,

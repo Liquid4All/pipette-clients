@@ -1,8 +1,33 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.PlanClientId
 import com.google.crypto.tink.subtle.Ed25519Sign
 import java.util.Base64
 import org.json.JSONObject
+
+/** A present field holding the wrong JSON kind, named for the refusal. Absent and null fields read as null instead. */
+private class WrongKind(val field: String, val expected: String = "text") : Exception()
+
+private fun registrationOf(otherSource: JSONObject, clientId: String, serverUrl: String): RegistrationData =
+  RegistrationData(
+    clientId = clientId,
+    status = otherSource.kindString("status").orEmpty(),
+    serverUrl = serverUrl,
+    organization = otherSource.kindString("organization").orEmpty(),
+    contactEmail = otherSource.kindString("contact_email").orEmpty(),
+    registeredAt = otherSource.kindString("registered_at").orEmpty(),
+    clerkUserId = otherSource.kindString("clerk_user_id"),
+    clerkSessionId = otherSource.kindString("clerk_session_id"),
+    clerkPrimaryEmail = otherSource.kindString("clerk_primary_email"),
+    clerkLinkedAt = otherSource.kindString("clerk_linked_at"),
+  )
+
+private fun JSONObject.kindString(name: String): String? {
+  if (!has(name) || isNull(name)) return null
+  val value = get(name)
+  if (value !is String) throw WrongKind(name)
+  return value
+}
 
 /**
  * Everything needed to restore this device's identity somewhere else: the signing key, the registration record, and the Hugging Face token.
@@ -18,9 +43,9 @@ import org.json.JSONObject
  * The token is JSON, then base64url without padding, matching `ios/Pipette/Pipette/Identity/IdentityBundle.swift`. A bundle written here imports
  * there and the reverse, which is what makes a replacement device a free choice of platform.
  *
- * Android holds a strict subset of what iOS holds: no `DeviceLabels`, no `ClientSettings`, and one `hf_token` slot rather than a token per model. It
- * therefore writes `device_labels: {}`, `settings: null` and `model_tokens: {}`, and accepts and discards all three on import. Both iOS
- * `DeviceLabels` fields are optional, so `{}` decodes there. What a discarded per-model token costs is on [modelTokenCount].
+ * Android does not export or restore `DeviceLabels` or `ClientSettings`, and holds one `hf_token` slot rather than a token per model. It therefore
+ * writes `device_labels: {}`, `settings: null` and `model_tokens: {}`, and accepts and discards all three on import. Both iOS `DeviceLabels` fields
+ * are optional, so `{}` decodes there. What a discarded per-model token costs is on [modelTokenCount].
  *
  * ## The registration inside is spelled `snake_case`
  *
@@ -28,9 +53,10 @@ import org.json.JSONObject
  * `LegacyCodingKeys` path its own source documents as read-only, so writing it here would produce a bundle iOS decodes by its compatibility route.
  * The two encodings are separate on purpose, and [registrationJson] is this one.
  *
- * Decoding is as lenient as iOS's (`IdentityRegistration.swift:85-109`): only `client_id` and `server_url` are required and the other four
- * registration fields default to the empty string. [RegistrationData.fromJson] requires all six, so a strict decoder here would reject an
- * iOS-produced bundle whose device never recorded, say, an organization.
+ * Only `client_id` and `server_url` are required and the other four registration fields default to the empty string, as on iOS
+ * (`IdentityRegistration.swift:85-109`). [RegistrationData.fromJson] requires all six, so requiring them here would reject an iOS-produced bundle
+ * whose device never recorded, say, an organization. The two required fields are validated strictly, with the consumer rules the CLI and iOS apply at
+ * decode, so a bundle no client could use refuses at import.
  */
 data class IdentityBundle(
   /** The signing key, typed so no generated `toString` can print it. See [PrivateKeyHex]. */
@@ -52,11 +78,18 @@ data class IdentityBundle(
   val tokenCount: Int
     get() = if (userToken == null) 0 else 1
 
+  /** The token value never prints: a failing assertion or a stray log emits this form, as it does for [PrivateKeyHex]. */
+  override fun toString(): String =
+    "IdentityBundle(privateKeyHex=$privateKeyHex, registration=$registration, userToken=${if (userToken == null) "null" else "redacted"}, " +
+      "modelTokenCount=$modelTokenCount)"
+
   /** The bundle as one token: its JSON, base64url without padding. */
   fun encode(): String =
     base64url(
       JSONObject()
         .put(KEY_VERSION, CURRENT_VERSION)
+        .put(KEY_CLIENT_ID, registration.clientId)
+        .put(KEY_SERVER_URL, registration.serverUrl)
         .put(KEY_PRIVATE_KEY_HEX, privateKeyHex.value)
         .put(KEY_REGISTRATION, registrationJson(registration))
         // The three fields this client does not hold, emitted as the empty values iOS decodes rather than omitted, so one parser reads both
@@ -92,6 +125,8 @@ data class IdentityBundle(
     // The bundle's own wire keys. Named so the encoder and the decoder cannot disagree about a spelling, which is the one way a token stops being
     // readable by the client that wrote it.
     private const val KEY_VERSION = "version"
+    private const val KEY_CLIENT_ID = "client_id"
+    private const val KEY_SERVER_URL = "server_url"
     private const val KEY_PRIVATE_KEY_HEX = "private_key_hex"
     private const val KEY_REGISTRATION = "registration"
     private const val KEY_DEVICE_LABELS = "device_labels"
@@ -131,6 +166,28 @@ data class IdentityBundle(
       }
     }
 
+    private sealed interface VersionRead {
+      data class Ok(val version: Int) : VersionRead
+
+      data class Bad(val failure: Failure) : VersionRead
+    }
+
+    private fun versionOf(record: JSONObject): VersionRead {
+      val raw = if (record.has(KEY_VERSION) && !record.isNull(KEY_VERSION)) record.get(KEY_VERSION) else null
+      return when (raw) {
+        is Int -> VersionRead.Ok(raw)
+        is Long ->
+          if (raw in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+            VersionRead.Ok(raw.toInt())
+          } else {
+            VersionRead.Bad(Failure.NotABundle("its `$KEY_VERSION` is out of range"))
+          }
+        is Number -> VersionRead.Bad(Failure.NotABundle("its `$KEY_VERSION` is not a whole number"))
+        null -> VersionRead.Bad(Failure.NotABundle("it carries no `$KEY_VERSION`"))
+        else -> VersionRead.Bad(Failure.NotABundle("its `$KEY_VERSION` is not a number"))
+      }
+    }
+
     /**
      * Read a token back, refusing anything this build cannot restore faithfully. [validated] is the entry point, and says why the stages run in this
      * order.
@@ -139,18 +196,49 @@ data class IdentityBundle(
     private fun decode(token: String): Result {
       val json = base64urlDecoded(token) ?: return Result.Error(Failure.NotBase64Url)
       val record = runCatching { JSONObject(json) }.getOrNull() ?: return Result.Error(Failure.NotABundle("it is not a JSON object"))
-      val version = record.optNullableInt(KEY_VERSION) ?: return Result.Error(Failure.NotABundle("it carries no `$KEY_VERSION`"))
+      try {
+        return decodeRecord(record)
+      } catch (error: WrongKind) {
+        return Result.Error(Failure.NotABundle("its `${error.field}` is not ${error.expected}"))
+      }
+    }
+
+    @Suppress("ReturnCount", "CyclomaticComplexMethod") // one branch per field kind and refusal, in trust order; splitting hides the order
+    private fun decodeRecord(record: JSONObject): Result {
+      // Kind-checked reads: org.json coerces numbers to text and parses string versions, restoring bundles the typed decoders on the other
+      // clients refuse. A field present in the wrong kind is a refusal, not a coercion.
+      val version =
+        when (val read = versionOf(record)) {
+          is VersionRead.Bad -> return Result.Error(read.failure)
+          is VersionRead.Ok -> read.version
+        }
       if (version != CURRENT_VERSION) return Result.Error(Failure.UnsupportedVersion(version))
       val privateKeyHex =
-        record.optNullableString(KEY_PRIVATE_KEY_HEX) ?: return Result.Error(Failure.NotABundle("it carries no `$KEY_PRIVATE_KEY_HEX`"))
-      val registration =
-        record.optJSONObject(KEY_REGISTRATION)?.let(::registrationFrom)
-          ?: return Result.Error(Failure.NotABundle("its `$KEY_REGISTRATION` has no `client_id` and `server_url`"))
+        record.kindString(KEY_PRIVATE_KEY_HEX)?.trim()?.takeIf { it.isNotEmpty() }
+          ?: return Result.Error(Failure.NotABundle("it carries no `$KEY_PRIVATE_KEY_HEX`"))
+      // Per field, flat first with nested fallback, matching iOS (`wire.clientId ?? wire.registration?.clientId`). A field falls back only when
+      // absent (or the nested value is null or not an object); a present field that fails validation refuses naming that field, instead of
+      // silently restoring a different identity than the one offered. Remaining fields ride in the nested copy when it exists.
+      if (record.has(KEY_REGISTRATION) && !record.isNull(KEY_REGISTRATION) && record.optJSONObject(KEY_REGISTRATION) == null) {
+        throw WrongKind(KEY_REGISTRATION, "an object")
+      }
+      if (record.has(KEY_MODEL_TOKENS) && !record.isNull(KEY_MODEL_TOKENS) && record.optJSONObject(KEY_MODEL_TOKENS) == null) {
+        throw WrongKind(KEY_MODEL_TOKENS, "an object")
+      }
+      val nestedRecord = record.optJSONObject(KEY_REGISTRATION)
+      val clientIdRaw = record.kindString(KEY_CLIENT_ID) ?: nestedRecord?.kindString(KEY_CLIENT_ID)
+      val clientId =
+        clientIdRaw?.let { runCatching { PlanClientId.of(it).value }.getOrNull() }
+          ?: return Result.Error(Failure.NotABundle("its `client_id` is not a usable client id"))
+      val serverUrlRaw = record.kindString(KEY_SERVER_URL) ?: nestedRecord?.kindString(KEY_SERVER_URL)
+      val serverUrl = serverUrlRaw?.trim()?.trimEnd('/')?.takeIf { serverUrlRefusal(it) == null }
+      if (serverUrl == null) return Result.Error(Failure.NotABundle("its `server_url` is not a usable server URL"))
+      val registration = registrationOf(otherSource = nestedRecord ?: record, clientId = clientId, serverUrl = serverUrl)
       return Result.Ok(
         IdentityBundle(
           privateKeyHex = PrivateKeyHex(privateKeyHex),
           registration = registration,
-          userToken = record.optNullableString(KEY_USER_TOKEN),
+          userToken = record.kindString(KEY_USER_TOKEN)?.trim()?.takeIf { it.isNotEmpty() },
           modelTokenCount = record.optJSONObject(KEY_MODEL_TOKENS)?.length() ?: 0,
         )
       )
@@ -212,30 +300,5 @@ data class IdentityBundle(
         .putOptString("clerk_session_id", registration.clerkSessionId)
         .putOptString("clerk_primary_email", registration.clerkPrimaryEmail)
         .putOptString("clerk_linked_at", registration.clerkLinkedAt)
-
-    /**
-     * [RegistrationData] from a bundle's registration object, or null when it names no client to restore.
-     *
-     * Only the upload identity is required, which is the crate's own record (`pipette-cli/src/identity/registration.rs`) and iOS's rule. The other
-     * four are convenience copies of state the server owns — they fill Settings rows and prefill re-registration — so a bundle missing one restores a
-     * device with an empty row rather than being refused outright, which would strand the identity it was carrying.
-     */
-    private fun registrationFrom(json: JSONObject): RegistrationData? {
-      val clientId = json.optNullableString("client_id")
-      val serverUrl = json.optNullableString("server_url")
-      if (clientId == null || serverUrl == null) return null
-      return RegistrationData(
-        clientId = clientId,
-        status = json.optNullableString("status").orEmpty(),
-        serverUrl = serverUrl,
-        organization = json.optNullableString("organization").orEmpty(),
-        contactEmail = json.optNullableString("contact_email").orEmpty(),
-        registeredAt = json.optNullableString("registered_at").orEmpty(),
-        clerkUserId = json.optNullableString("clerk_user_id"),
-        clerkSessionId = json.optNullableString("clerk_session_id"),
-        clerkPrimaryEmail = json.optNullableString("clerk_primary_email"),
-        clerkLinkedAt = json.optNullableString("clerk_linked_at"),
-      )
-    }
   }
 }

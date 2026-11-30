@@ -102,7 +102,7 @@ import Testing
         let benchmark = try Self.benchmark(text: text, decode: decode)
         return try await LlamaExecute.asrThroughput(
             benchmark, AsrCell(benchmark, recipe: fake.recipe), fake.make(),
-            clipPath: "/tmp/clip.wav", calibrated: calibrated, pinned: pinned,
+            clipPath: "/tmp/clip.wav", calibrated: calibrated, pinned: pinned, reps: 5,
             readinessGate: gate, observer: noObserver())
     }
 

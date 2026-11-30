@@ -16,16 +16,19 @@ nonisolated enum OnnxGenaiExecute {
             try BenchmarkMeasurement.requireOneInFlight(definition, engine: oneAtATime)
             resultData = try await prefillThroughput(
                 benchmark, model: try ResolvedOnnxGenaiModel(request.model.bound),
+                reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
                 readinessGate: readinessGate, observer: observer)
         case let .decodeThroughput(benchmark):
             try BenchmarkMeasurement.requireOneInFlight(definition, engine: oneAtATime)
             resultData = try await decodeThroughput(
                 benchmark, model: try ResolvedOnnxGenaiModel(request.model.bound),
+                reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
                 readinessGate: readinessGate, observer: observer)
         case let .endToEndLatency(benchmark):
             try BenchmarkMeasurement.requireOneInFlight(definition, engine: oneAtATime)
             resultData = try await endToEndLatency(
                 benchmark, model: try ResolvedOnnxGenaiModel(request.model.bound),
+                reps: BenchmarkMeasurement.reps(request.benchmarkFlags),
                 readinessGate: readinessGate, observer: observer)
         case let .maxMemoryUsage(benchmark):
             resultData = try await maxMemoryUsage(

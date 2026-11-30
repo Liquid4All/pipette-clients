@@ -659,6 +659,8 @@ dependencies {
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.kotlinx.serialization.core)
+    // The plan-types mirror (`plantypes/`): the wire types the contract test holds to `crates/pipette-contract/fixtures`.
+    implementation(libs.kotlinx.serialization.json)
     // Ed25519 for the device signing identity (Secrets.kt); see the version catalog.
     implementation(libs.tink.android)
     // PostHog product analytics: manual events only, initialized in the main process
@@ -915,4 +917,20 @@ tasks.matching { it.name.contains("RustEngine") && it.name.endsWith("Release") }
 
 tasks.matching { it.name.contains("KotlinEngine") && it.name.endsWith("Release") }.configureEach {
     finalizedBy(uploadKotlinEngineBenchmarkNativeSymbols)
+}
+
+// The contract test (`ContractTest`) holds the plan-types mirror to `crates/pipette-contract/fixtures`, the JSON examples the Rust crate and the
+// iOS mirror are checked against too. It reads them from the source tree, as iOS's `ContractTests` does, so pass the repo root and declare the
+// fixtures and Android's allowlists as inputs: an edited fixture reruns the test instead of reading as up to date. The root goes in relative to the
+// directory the test runs in, and the inputs are path-relative, so a checkout elsewhere (another worktree, a CI runner) hits the same cache entry.
+// Only the variants' unit-test tasks, which are the ones that run it.
+tasks.withType<Test>().matching { it.name.endsWith("UnitTest") }.configureEach {
+    val repoRoot = rootProject.file("../..")
+    systemProperty("pipette.repoRoot", repoRoot.relativeTo(workingDir).path)
+    inputs.dir(File(repoRoot, "crates/pipette-contract/fixtures"))
+        .withPropertyName("contractFixtures")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(File(repoRoot, "android/contract-refusals.json"), File(repoRoot, "android/contract-differences.json"))
+        .withPropertyName("contractAllowlists")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }

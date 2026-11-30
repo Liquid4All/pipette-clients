@@ -1,5 +1,6 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkType
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import org.json.JSONObject

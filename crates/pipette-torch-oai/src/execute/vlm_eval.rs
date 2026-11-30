@@ -825,6 +825,7 @@ mod tests {
             },
         });
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: Some(flags(None, None)?),

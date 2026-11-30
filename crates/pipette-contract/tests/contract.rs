@@ -21,9 +21,12 @@
 //! - `defaults.json`: every field each example may leave out, with what it reads as then.
 //!   A field not listed is required;
 //! - `runtime-build-flags.json`: the `runtime_build_flag` of each `runtime/` example that
-//!   has one.
+//!   has one;
+//! - `knobs.json`: the knobs each flags example's variant accepts, each with a value it
+//!   reads back;
+//! - `evals.json`: every eval id `KnownEvalId` spells, with the temperature it samples at.
 //!
-//! `CONTRACT_BLESS=1` rewrites all five. A maintainer writes `bounds.json` by hand.
+//! `CONTRACT_BLESS=1` rewrites all seven. A maintainer writes `bounds.json` by hand.
 //! It lists values that the crate must accept or refuse at each field boundary.
 //!
 //! Reads `pipette-plan-types` through its public API only, as a git dependency on
@@ -38,8 +41,8 @@ use serde_json::{Value, json};
 
 use pipette_plan_types::{
     BenchmarkDefinition, BenchmarkEvalCompletion, BenchmarkFlagRef, BenchmarkFlags,
-    BenchmarkParams, ClientRunSpec, DeviceInfo, FailureCode, Model, ModelFlagRef, ModelFlags,
-    Runtime, RuntimeFlagRef, RuntimeFlags, runtime_build_flag,
+    BenchmarkParams, ClientRunSpec, DeviceInfo, FailureCode, KnownEvalId, Model, ModelFlagRef,
+    ModelFlags, Runtime, RuntimeFlagRef, RuntimeFlags, runtime_build_flag,
 };
 
 use pipette_contract::{Bounds, Contract, Key, Name, ReencodeFn, ensure_current, reencode};
@@ -72,7 +75,8 @@ fn params_json_records_each_benchmarks_params() -> anyhow::Result<()> {
 }
 
 /// Sample ids every eval example is resolved for, beside its own samples': a bare id,
-/// repeats up to the last a `u32` counts, and suffixes that are no repeat count.
+/// repeats up to the last a `u32` counts, and suffixes that are no repeat count, a
+/// digit outside ASCII among them (`u32`'s `FromStr` takes ASCII digits alone).
 const SAMPLE_IDS: &[&str] = &[
     "row",
     "row#0",
@@ -83,6 +87,7 @@ const SAMPLE_IDS: &[&str] = &[
     "row#-5",
     "row#draft",
     "row#",
+    "row#\u{661}",
     "a#b#3",
 ];
 
@@ -119,6 +124,110 @@ fn sampling_json_records_what_each_eval_sample_draws_under() -> anyhow::Result<(
         sampling.insert(label, samples);
     }
     ensure_current("sampling.json", &sampling)
+}
+
+/// Every eval `KnownEvalId` spells, as `EvalId` reads it, with its sampling temperature.
+#[test]
+fn evals_json_records_every_known_eval() -> anyhow::Result<()> {
+    let mut evals = BTreeMap::new();
+    for eval in KnownEvalId::ALL {
+        let spelled = eval.as_ref();
+        anyhow::ensure!(
+            KnownEvalId::from_eval_id(spelled) == Some(*eval),
+            "{spelled} does not read back as {eval:?}"
+        );
+        evals.insert(spelled, eval.sampling_temperature());
+    }
+    ensure_current("evals.json", &evals)
+}
+
+/// The keys every flags ref has that select its variant rather than set a knob.
+const AXES: &[&str] = &["benchmark_type", "runtime_type", "model_type"];
+
+/// For each flags example, every knob its variant accepts, each with a value it reads
+/// back: the knobs it sets with their own, and each other with a value some example sets
+/// it to, or a plain `true`, `1` or `"x"`. A field nothing proves the crate reads fails,
+/// so a knob the crate adds needs an example setting it.
+#[test]
+fn knobs_json_records_the_knobs_each_flags_example_accepts() -> anyhow::Result<()> {
+    let examples = pipette_contract::examples()?;
+    let mut candidates: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for path in examples.values() {
+        let authored = authored(path)?;
+        let groups = match pipette_contract::section(path)? {
+            "runtime_flags" | "model_flags" | "benchmark_flags" => vec![authored],
+            "client_run_spec" => ["runtime_flags", "model_flags", "benchmark_flags"]
+                .iter()
+                .filter_map(|group| authored.get(group).cloned())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (key, value) in groups.iter().filter_map(Value::as_object).flatten() {
+            candidates
+                .entry(key.clone())
+                .or_default()
+                .push(value.clone());
+        }
+    }
+    let refs = [
+        pipette_contract::struct_fields::<RuntimeFlagRef>()?,
+        pipette_contract::struct_fields::<ModelFlagRef>()?,
+        pipette_contract::struct_fields::<BenchmarkFlagRef>()?,
+    ];
+    for &field in refs.iter().copied().flatten() {
+        candidates.entry(field.to_owned()).or_default();
+    }
+    for tried in candidates.values_mut() {
+        for stock in [json!(true), json!(1), json!("x")] {
+            if !tried.contains(&stock) {
+                tried.push(stock);
+            }
+        }
+    }
+    let mut knobs = BTreeMap::new();
+    let mut unproved = BTreeMap::new();
+    for (label, path) in &examples {
+        let section = pipette_contract::section(path)?;
+        let fields = match section {
+            "runtime_flags" => pipette_contract::struct_fields::<RuntimeFlagRef>()?,
+            "model_flags" => pipette_contract::struct_fields::<ModelFlagRef>()?,
+            "benchmark_flags" => pipette_contract::struct_fields::<BenchmarkFlagRef>()?,
+            _ => continue,
+        };
+        let fields: Vec<&str> = fields
+            .iter()
+            .copied()
+            .filter(|f| !AXES.contains(f))
+            .collect();
+        let read = pipette_contract::read_fields(
+            &authored(path)?,
+            &fields,
+            &candidates,
+            reencoder(section)?,
+        )
+        .with_context(|| label.clone())?;
+        for &field in &fields {
+            let held = unproved
+                .entry(format!("{section} `{field}`"))
+                .or_insert(true);
+            *held &= !read.contains_key(field);
+        }
+        let accepted: BTreeMap<String, Value> = read
+            .into_iter()
+            .filter_map(|(field, kept)| Some((field, kept?)))
+            .collect();
+        knobs.insert(label.clone(), accepted);
+    }
+    let unproved: Vec<String> = unproved
+        .into_iter()
+        .filter_map(|(field, held)| held.then_some(field))
+        .collect();
+    anyhow::ensure!(
+        unproved.is_empty(),
+        "no example proves the crate reads {}: add one that sets it",
+        unproved.join(", ")
+    );
+    ensure_current("knobs.json", &knobs)
 }
 
 #[test]

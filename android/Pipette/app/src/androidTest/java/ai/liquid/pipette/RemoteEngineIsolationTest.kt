@@ -38,12 +38,12 @@ class RemoteEngineIsolationTest {
     assumeTrue("model not sideloaded at ${model.absolutePath}", model.exists())
 
     val benchmark = BenchmarkCatalog.byId("max_memory_usage_512")!!
-    val contextSize = BenchmarkContextSize.perCell(benchmark.benchmarkType, benchmark.rawJson)
+    val contextSize = BenchmarkContextSize.perCell(benchmark.definition)
 
     ActivityScenario.launch(MainActivity::class.java).use {
       val result =
         engine.runFreshSync(
-          benchmarkJson = benchmark.rawJson.toString(),
+          benchmarkJson = benchmark.sourceJson,
           modelPath = model.absolutePath,
           nGpuLayers = 99,
           contextSize = contextSize,

@@ -8,6 +8,7 @@ nonisolated extension LlamaExecute {
     static func endToEndLatency(
         _ benchmark: EndToEndLatencyBenchmark,
         _ inf: Inference,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -16,7 +17,7 @@ nonisolated extension LlamaExecute {
         ) { try inf.tokenize($0, true).count }
         let decodeTokens = Int(benchmark.parameterDecodeTokens.value)
         return try await BenchmarkMeasurement.endToEnd(
-            benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+            benchmark, reps: reps, readinessGate: readinessGate,
             observer: observer, warmup: .once, ctx: inf
         ) { inf in
             inf.resetContext()

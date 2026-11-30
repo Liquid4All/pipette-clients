@@ -77,7 +77,7 @@ The terms below recur throughout these docs; the rest of this page assumes them.
 | Settings store | `AppSettingsStore` | DataStore preferences |
 | Model catalog | `ModelStore`, `ModelCatalog`, `ModelTemplateCatalog`, `ModelRef` | Live scan of the model directory; quant-family grouping; bundled templates; plan-type identifiers |
 | Downloads | `DownloadCoordinator`, `DownloadWorker` | Resumable GGUF downloads as WorkManager work |
-| Benchmarks | `BenchmarkSync`, `BenchmarkCatalog`, `BenchmarkDefinition` | Catalog sync from the server; the New Job picker filter; context sizing |
+| Benchmarks | `BenchmarkSync`, `BenchmarkCatalog`, `CatalogBenchmark`, `plantypes/` | Catalog sync from the server; the New Job picker filter; context sizing |
 | Jobs | `JobController`, `JobRunner`, `JobOrchestratorService` | Lifecycle owner and UI state; planning and execution; a main-process foreground service for the length of a job |
 | Benchmark engine | `BenchmarkEngine`, `RemoteBenchmarkEngine`, `PipetteBenchmarkService`, `EngineActor` | Engine interface; AIDL client proxy; the `:benchmark` service; single-thread native-call serializer |
 | Engine kernel | `kotlinEngine`: `LlamaBenchmark`, `LlamaCpp`; `rustEngine`: `LlamaEngine`, `crates/pipette-android` | The benchmark kernel of each flavor (see [Engine flavors](#engine-flavors)) |

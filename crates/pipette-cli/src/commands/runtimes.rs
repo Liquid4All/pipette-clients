@@ -1,6 +1,6 @@
-//! `runtimes`: the local runtime store. `pull` installs every pullable kind
-//! through [`pipette_artifacts::ensure_runtime`]. It places bytes on this host
-//! without demanding that this host can run them, so there is no GPU preflight.
+//! `runtimes`: the local runtime store. `pull` installs runtimes that this
+//! target can run through [`pipette_artifacts::ensure_runtime`] without running
+//! a GPU preflight.
 
 use anyhow::Context;
 use clap::{Args, Subcommand, ValueEnum};
@@ -10,13 +10,14 @@ use pipette_artifacts::{ensure_runtime, runtime_download_size};
 use pipette_artifacts_catalog::runtime::{llamacpp, mlx, onnx_genai, openvino, ovms, torch_oai};
 use pipette_http::HttpClient;
 use pipette_ops::custom_label::descriptor_sha256;
-use pipette_plan_types::{LlamaCppFlavor, Runtime, VllmFlavor, short_digest};
+use pipette_plan_types::{LlamaCppFlavor, Runtime, RuntimeType, VllmFlavor, short_digest};
 use pipette_programs::ExternalPrograms;
 
 use crate::artifact_ref::resolve_runtime_arg;
 use crate::commands::write_table_or;
 use crate::console::Console;
 use crate::progress::CellProgress;
+use crate::run::{catalog_note, require_runnable_runtime};
 use crate::runtime_uri::runtime_to_uri;
 use crate::workspace::PipetteWorkspace;
 
@@ -224,6 +225,9 @@ impl PullArgs {
         use anyhow::Context;
 
         let declared = resolve_runtime_arg(ws, &self.runtime)?;
+        // Before any byte moves: a store entry this build cannot run is disk
+        // spent on nothing, and on a phone it is the scarcest disk there is.
+        require_runnable_runtime(&declared)?;
         // No pin set: `ensure_runtime` pins the entry it is about to publish.
         // A uv or docker install spawns the program this process located, so an
         // absent one is reported to the pull that needed it.
@@ -463,7 +467,7 @@ fn ovms_rows() -> anyhow::Result<Vec<CatalogRefRow>> {
 }
 
 /// Bundled MLX builds as paste-ready `mlx-macos-pipette://…` refs. Listable
-/// anywhere: only executing one needs a Mac.
+/// anywhere; executing or pulling one needs a Mac.
 fn mlx_rows() -> anyhow::Result<Vec<CatalogRefRow>> {
     Ok(mlx::catalog_entries()?
         .into_iter()
@@ -554,7 +558,25 @@ impl CatalogArgs {
 }
 
 impl CatalogCommand {
+    /// The runtime type this subword lists. Exhaustive, so a new subword has to
+    /// name the type its rows install before it compiles.
+    fn runtime_type(&self) -> RuntimeType {
+        match self {
+            CatalogCommand::UvVllm => RuntimeType::UvVllm,
+            CatalogCommand::UvSglang => RuntimeType::UvSglang,
+            CatalogCommand::MlxMacosPipette => RuntimeType::MlxMacosPipette,
+            CatalogCommand::UvOpenvino => RuntimeType::UvOpenvino,
+            CatalogCommand::UvOnnxGenai => RuntimeType::UvOnnxGenai,
+            CatalogCommand::LlamacppCliStockTools(_) => RuntimeType::LlamacppCliStockTools,
+            CatalogCommand::Ovms => RuntimeType::Ovms,
+        }
+    }
+
+    /// The rows go to stdout unchanged on every target, so a script reading
+    /// them reads the same thing everywhere. A target that cannot run them says
+    /// so on stderr, where a reader sees it and a pipe does not.
     pub fn execute(self, http: &HttpClient, console: &mut dyn Console) -> anyhow::Result<()> {
+        let note = catalog_note(self.runtime_type());
         match self {
             CatalogCommand::UvVllm => {
                 write_table_or(
@@ -601,6 +623,9 @@ impl CatalogCommand {
                     ),
                 )?;
             }
+        }
+        if let Some(note) = note {
+            writeln!(console.err(), "{note}")?;
         }
         Ok(())
     }
@@ -822,7 +847,11 @@ mod tests {
 
     use pipette_plan_types::{AppleCoreAiMacosPipette, Runtime};
 
-    use super::{ListFormat, RemoveArgs, RuntimeArgs, RuntimeCommand, list, runtime_rows};
+    use super::{
+        CatalogCommand, ListFormat, LlamacppCatalogArgs, PullArgs, RemoveArgs, RuntimeArgs,
+        RuntimeCommand, list, runtime_rows,
+    };
+    use crate::run::catalog_note;
     use crate::test_support::CapturedConsole;
     use crate::test_support::TempWorkspace;
     use crate::workspace::PipetteWorkspace;
@@ -941,6 +970,131 @@ mod tests {
         }
         .execute(&tw.ws, &mut again)?;
         assert_eq!(again.out_text(), format!("`{docker}` is not installed\n"));
+        Ok(())
+    }
+
+    /// Pull `runtime` and return the refusal, checking nothing reached the store.
+    fn refused_pull(tw: &TempWorkspace, runtime: &str) -> anyhow::Result<String> {
+        let err = PullArgs {
+            runtime: runtime.to_owned(),
+        }
+        .execute(
+            &tw.ws,
+            &http()?,
+            &programs(),
+            &mut CapturedConsole::default(),
+        )
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("pulled `{runtime}`, expected a refusal"))?;
+        assert!(
+            tw.ws.runtimes().list()?.is_empty(),
+            "a refused pull left an entry in the store"
+        );
+        Ok(format!("{err:#}"))
+    }
+
+    /// An app's runtime is refused by name on every target, before the store
+    /// is touched.
+    #[test]
+    fn pull_refuses_an_app_runtime() -> anyhow::Result<()> {
+        let tw = TempWorkspace::new("runtimes-pull-app")?;
+        let err = refused_pull(&tw, r#"{"type":"apple_foundation"}"#)?;
+        assert!(err.contains("is not a desktop CLI runtime"), "{err}");
+        Ok(())
+    }
+
+    /// On a phone, a runtime that needs `docker` is refused before the pull
+    /// looks for `docker`, so the device's store and its capability report
+    /// can never name it.
+    #[cfg(target_os = "android")]
+    #[test]
+    fn pull_on_android_refuses_a_host_program_runtime() -> anyhow::Result<()> {
+        let tw = TempWorkspace::new("runtimes-pull-android")?;
+        let err = refused_pull(&tw, DOCKER_URI)?;
+        assert!(err.contains("does not run on android"), "{err}");
+        assert!(err.contains("llamacpp_cli_stock_tools"), "{err}");
+        Ok(())
+    }
+
+    /// Every subword lists something `runtimes pull` can install somewhere: a CLI
+    /// runtime, never an app's compiled-in one. Which target can run it is the
+    /// note's business, not the listing's.
+    #[test]
+    fn every_catalog_subword_lists_a_cli_runtime() -> anyhow::Result<()> {
+        let subwords = [
+            CatalogCommand::UvVllm,
+            CatalogCommand::UvSglang,
+            CatalogCommand::MlxMacosPipette,
+            CatalogCommand::UvOpenvino,
+            CatalogCommand::UvOnnxGenai,
+            CatalogCommand::LlamacppCliStockTools(LlamacppCatalogArgs {
+                flavor: pipette_plan_types::LlamaCppFlavor::AndroidArm64Cpu,
+                limit: 1,
+            }),
+            CatalogCommand::Ovms,
+        ];
+        for subword in &subwords {
+            let note = catalog_note(subword.runtime_type()).unwrap_or_default();
+            assert!(
+                !note.contains("is not a desktop CLI runtime"),
+                "{subword:?} lists an app runtime: {note}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The rows are the same on every target and go to stdout; whether this
+    /// build can run them is said on stderr only, so a piped listing is
+    /// portable.
+    #[test]
+    fn a_catalog_listing_keeps_its_rows_on_stdout_and_its_note_on_stderr() -> anyhow::Result<()> {
+        let mut captured = CapturedConsole::default();
+        CatalogCommand::UvVllm.execute(&http()?, &mut captured)?;
+        let out = captured.out_text();
+        assert!(out.contains("uv-vllm://"), "no refs on stdout: {out}");
+        assert!(!out.contains("note:"), "a note reached stdout: {out}");
+
+        let err = captured.err_text();
+        if cfg!(target_os = "android") {
+            assert!(err.contains("`uv_vllm` does not run on android"), "{err}");
+            assert!(
+                err.contains("this build runs: llamacpp_cli_stock_tools"),
+                "{err}"
+            );
+        } else {
+            assert!(err.is_empty(), "a desktop that runs uv_vllm noted: {err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_and_pull_note_wrong_target_runtime_on_every_os() -> anyhow::Result<()> {
+        let mut captured = CapturedConsole::default();
+        let (cmd, foreign_name, foreign_uri) = if cfg!(target_os = "macos") {
+            let uri = super::ovms_rows()?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("expected at least one bundled ovms row"))?
+                .runtime_ref;
+            (CatalogCommand::Ovms, "ovms", uri)
+        } else {
+            let uri = super::mlx_rows()?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("expected at least one bundled mlx row"))?
+                .runtime_ref;
+            (CatalogCommand::MlxMacosPipette, "mlx_macos_pipette", uri)
+        };
+        cmd.execute(&http()?, &mut captured)?;
+        let err = captured.err_text();
+        assert!(
+            err.contains(&format!("`{foreign_name}` does not run on")),
+            "{err}"
+        );
+
+        let tw = TempWorkspace::new("runtimes-pull-wrong-target")?;
+        let pull_err = refused_pull(&tw, &foreign_uri)?;
+        assert!(pull_err.contains("does not run on"), "{pull_err}");
         Ok(())
     }
 }

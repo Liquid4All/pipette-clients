@@ -6,9 +6,16 @@ import Foundation
 /// No `AttemptError`, whose one variant wraps any error: an attempt here throws untyped. No
 /// `run` either; only engines this client lacks still call it.
 nonisolated enum BenchmarkMeasurement {
-    /// Repetitions every timing cell measures: the crate's `REPS`. One number because the
-    /// result schema treats the per-rep arrays of different cells as one methodology.
-    static let reps = 5
+    /// Repetitions every timing cell measures unless its plan sets
+    /// `benchmark_flags.repetitions`: the crate's `REPS`. Shared, because cells that ran
+    /// different counts would not be comparable.
+    static let defaultReps = 5
+
+    /// The reps a cell measures: its flags' `repetitions`, else `defaultReps`. The crate's
+    /// `reps`.
+    static func reps(_ flags: BenchmarkFlags?) -> Int {
+        flags?.repetitions.map { Int($0.value) } ?? defaultReps
+    }
 
     /// `1` on a kind with no batch.
     static func batchSize(_ benchmark: BenchmarkDefinition) -> Int {

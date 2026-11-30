@@ -19,6 +19,7 @@ pub(crate) fn request(
         "/tmp/ir"
     };
     Ok(RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(serde_json::from_value(runtime)?),
         model: DeclaredBound::already_bound(Model::Openvino(Openvino {
             source: ModelSource::AbsoluteDir {

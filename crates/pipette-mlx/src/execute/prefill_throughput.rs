@@ -24,6 +24,7 @@ use crate::{completions, server, tokenizer};
 
 pub(super) fn run(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     venv_python: &ResolvedMlxPython,
     model_dir: &ResolvedMlxModel,
     readiness_gate: ReadinessGate,
@@ -56,7 +57,7 @@ pub(super) fn run(
     observer.outside(|| mlx_server.wait_ready(server::READY_TIMEOUT, ready))?;
     let result = measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,

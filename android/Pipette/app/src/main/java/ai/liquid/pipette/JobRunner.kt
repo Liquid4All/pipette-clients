@@ -1,6 +1,16 @@
 package ai.liquid.pipette
 
 import ai.liquid.pipette.compose.RunProgress
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.DecodeThroughputBenchmark
+import ai.liquid.pipette.plantypes.EndToEndLatencyBenchmark
+import ai.liquid.pipette.plantypes.EvalBenchmark
+import ai.liquid.pipette.plantypes.MaxMemoryUsageBenchmark
+import ai.liquid.pipette.plantypes.PrefillThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlMaxMemoryBenchmark
+import ai.liquid.pipette.plantypes.VlSpecDecodeBenchmark
+import ai.liquid.pipette.plantypes.VlThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlmEvalBenchmark
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -87,8 +97,8 @@ internal fun jobOutcome(cancelled: Boolean, status: JobStatus?, interrupted: Boo
   }
 
 /**
- * Emit [AnalyticsEvents.JOB_COMPLETED] for the run that just ended. Called from `run`'s `finally`, so the counters must be passed in BEFORE they are
- * cleared. Never throws: the seam swallows its own failures and the manifest read is wrapped.
+ * Emit [AnalyticsEvents.JOB_COMPLETED] for the run that just ended. Called from `launchClaimed`'s `finally`, so the counters must be passed in BEFORE
+ * they are cleared. Never throws: the seam swallows its own failures and the manifest read is wrapped.
  */
 private fun captureJobCompleted(
   analytics: Analytics,
@@ -228,6 +238,9 @@ constructor(
   private val host: HostHooks = HostHooks(),
   private val onStateChanged: (RunnerState) -> Unit,
 ) {
+  /** Guards the run claim in [claimRun]: the check and the per-run field installs must be one atomic step across caller threads. */
+  private val runClaimLock = Any()
+
   @Volatile private var cancelFlag: CancelFlag? = null
   @Volatile private var runningJobId: String? = null
   @Volatile private var startedAtMillis: Long? = null
@@ -245,7 +258,7 @@ constructor(
   @Volatile private var coolingSinceMillis: Long? = null
   // The benchmark definitions for the running job, so publishCell can build the rich cell label
   // (display name + param summary) from a cell's typed definition. Set at the top of execute().
-  @Volatile private var currentBenchmarkMap: Map<String, BenchmarkDefinition> = emptyMap()
+  @Volatile private var currentBenchmarkMap: Map<String, CatalogBenchmark> = emptyMap()
   // Constant-per-run pocket-screen strings (job date + "N models · M benchmarks"), stashed once at
   // the top of execute() so pushPocketProgress can include them without re-deriving from the manifest.
   @Volatile private var currentJobTitle: String = "Benchmark job"
@@ -264,7 +277,7 @@ constructor(
   // Whether a cpuset demotion ended this run. Distinct from the cancel flag because the two mean
   // different things to the manifest: a cancel is the user stopping the job, a demotion is the
   // device invalidating a measurement, and only the latter has a cell to fail. A field rather than
-  // a local because `run`'s finally reports the outcome while `execute` owns the cell loop, and
+  // a local because `launchClaimed`'s finally reports the outcome while `execute` owns the cell loop, and
   // `execute` already communicates everything else through the persisted manifest.
   @Volatile private var runInterrupted: Boolean = false
 
@@ -288,7 +301,7 @@ constructor(
   fun startNewJob(
     models: List<ModelFile>,
     mmprojFiles: List<ModelFile>,
-    benchmarks: List<BenchmarkDefinition>,
+    benchmarks: List<CatalogBenchmark>,
     selectedMmprojPaths: Set<String>,
     nGpuLayers: Int,
     contextSize: Int,
@@ -312,17 +325,21 @@ constructor(
         prefillBatch = prefillBatch,
         readiness = readiness,
       )
-    storage.saveJobManifest(manifest)
-    run(manifest.jobId, source = RunSource.NEW)
+    val flag = claimRun(manifest.jobId)
+    runWithClaimedRollback(manifest.jobId, flag) { onReady ->
+      launchClaimed(manifest, flag, source = RunSource.NEW, onReady) { storage.saveJobManifest(manifest) }
+    }
     return manifest.jobId
   }
 
   fun resume(jobId: String) {
-    val manifest = storage.loadJobManifest(jobId) ?: error("Job not found")
-    manifest.cells.forEach { cell -> if (cell.runStatus == CellRunStatus.CANCELLED) cell.runStatus = CellRunStatus.PENDING }
-    manifest.status = JobStatus.RUNNING
-    storage.saveJobManifest(manifest)
-    run(jobId, source = RunSource.RESUME)
+    val flag = claimRun(jobId)
+    runWithClaimedRollback(jobId, flag) { onReady ->
+      val manifest = storage.loadJobManifest(jobId) ?: error("Job not found")
+      manifest.cells.forEach { cell -> if (cell.runStatus == CellRunStatus.CANCELLED) cell.runStatus = CellRunStatus.PENDING }
+      manifest.status = JobStatus.RUNNING
+      launchClaimed(manifest, flag, source = RunSource.RESUME, onReady) { storage.saveJobManifest(manifest) }
+    }
   }
 
   fun retryFailed(jobId: String) {
@@ -334,32 +351,96 @@ constructor(
 
   fun rerunCells(jobId: String, cellIds: Set<String>, source: RunSource = RunSource.RERUN) {
     require(cellIds.isNotEmpty()) { "Select at least one cell to rerun" }
-    val manifest = storage.loadJobManifest(jobId) ?: error("Job not found")
-    var retryCount = 0
-    manifest.cells.forEach { cell ->
-      if (cellIds.contains(cell.cellId) && cell.isRerunnable) {
-        cell.runStatus = CellRunStatus.PENDING
-        cell.errorMessage = null
-        cell.serverJobId = null
-        storage.clearCellArtifacts(jobId, cell.cellId)
-        retryCount += 1
+    val flag = claimRun(jobId)
+    runWithClaimedRollback(jobId, flag) { onReady ->
+      val manifest = storage.loadJobManifest(jobId) ?: error("Job not found")
+      val toClear = mutableListOf<String>()
+      manifest.cells.forEach { cell ->
+        if (cellIds.contains(cell.cellId) && cell.isRerunnable) {
+          cell.runStatus = CellRunStatus.PENDING
+          cell.errorMessage = null
+          cell.serverJobId = null
+          toClear += cell.cellId
+        }
+      }
+      require(toClear.isNotEmpty()) { "No matching cells to rerun" }
+      manifest.status = JobStatus.RUNNING
+      launchClaimed(manifest, flag, source = source, onReady) {
+        toClear.forEach { cellId -> storage.clearCellArtifacts(jobId, cellId) }
+        storage.saveJobManifest(manifest)
       }
     }
-    require(retryCount > 0) { "No matching cells to rerun" }
-    manifest.status = JobStatus.RUNNING
-    storage.saveJobManifest(manifest)
-    run(jobId, source = source)
   }
 
-  private fun run(jobId: String, source: RunSource) {
-    check(runningJobId == null) { "A job is already running" }
+  private fun claimRun(jobId: String): CancelFlag =
+    synchronized(runClaimLock) {
+      check(runningJobId == null) { "A job is already running" }
+      val claimed = CancelFlag()
+      cancelFlag = claimed
+      runningJobId = jobId
+      claimed
+    }
+
+  private inline fun runWithClaimedRollback(
+    jobId: String,
+    flag: CancelFlag,
+    block: (onReady: (publishedStarting: Boolean, persisted: Boolean) -> Unit) -> Unit,
+  ) {
+    var publishedStarting = false
+    var persisted = false
+    try {
+      block { started, saved ->
+        publishedStarting = started
+        persisted = saved
+      }
+    } catch (error: Throwable) {
+      val ownsClaim =
+        synchronized(runClaimLock) {
+          val owns = cancelFlag === flag
+          if (owns) cancelFlag = null
+          owns
+        }
+      if (ownsClaim) {
+        if (persisted) {
+          runCatching { storage.loadJobManifest(jobId)?.let { loaded -> if (loaded.recoverInterruptedRunState()) storage.saveJobManifest(loaded) } }
+        }
+        clearRunState(publishReset = publishedStarting)
+        runCatching { host.setForegroundHold(false) }
+        synchronized(runClaimLock) {
+          runningJobId = null
+          if (publishedStarting) {
+            runCatching { onStateChanged(RunnerState()) }
+          }
+        }
+      }
+      throw error
+    }
+  }
+
+  private fun clearRunState(publishReset: Boolean) {
+    cancelFlag = null
+    startedAtMillis = null
+    completedInRun = 0
+    cellsCompletedInRun = 0
+    totalInRun = 0
+    coolingSinceMillis = null
+    currentBenchmarkMap = emptyMap()
+    if (publishReset) {
+      runCatching { pushPocketProgress(RunnerState()) }
+    }
+  }
+
+  private fun launchClaimed(
+    manifest: JobManifest,
+    flag: CancelFlag,
+    source: RunSource,
+    onReady: (publishedStarting: Boolean, persisted: Boolean) -> Unit,
+    persistManifest: () -> Unit,
+  ) {
+    val jobId = manifest.jobId
     // Install THIS job's readiness policy, ahead of anything that can gate on it — every start funnels through here, so a resume or a retry is
-    // measured under the policy its own manifest carries rather than under whichever run happened to start last. A job whose manifest will not load
-    // is about to do nothing, and falls back to the client defaults rather than inheriting.
-    host.applyReadiness(runCatching { storage.loadJobManifest(jobId) }.getOrNull()?.readiness ?: RunReadiness.DEFAULT)
-    val flag = CancelFlag()
-    cancelFlag = flag
-    runningJobId = jobId
+    // measured under the policy its own manifest carries rather than under whichever run happened to start last.
+    host.applyReadiness(manifest.readiness)
     // Claim the foreground hold BEFORE any work (and before the first progress mirror), while the
     // caller's UI is still foreground and a background-FGS-start restriction can't refuse us.
     host.setForegroundHold(true)
@@ -374,14 +455,9 @@ constructor(
     // Seed totalInRun BEFORE the first "Starting…" publish (execute() re-derives the same value on
     // the executor thread). Otherwise runFraction sees totalInRun == 0 and falls back to the whole-
     // manifest fraction — for a resumed ~90%-done job that momentarily prints a bogus "0s left".
-    totalInRun =
-      runCatching {
-          val manifest = storage.loadJobManifest(jobId)
-          val benchmarkMap = resolveBenchmarks(manifest)
-          manifest?.let { pendingExecutionOrder(it, benchmarkMap).size } ?: 0
-        }
-        .getOrDefault(0)
+    totalInRun = runCatching { pendingExecutionOrder(manifest, resolveBenchmarks(manifest)).size }.getOrDefault(0)
     publish(RunnerState(runningJobId = jobId, currentProgressText = "Starting...", startedAtMillis = startedAtMillis, totalInRun = totalInRun))
+    onReady(true, false)
 
     // Capture-then-flush BEFORE the executor picks the job up, so the analytics queue is empty
     // entering the measurement window and the SDK's periodic flush timer has nothing to send
@@ -393,46 +469,27 @@ constructor(
     )
     analytics.flush()
 
-    // If the work never gets queued (e.g. a rejected execution), nothing downstream will ever run
-    // the finally below, so drop the hold here rather than stranding a foreground service.
-    val queued = runCatching {
-      executor.execute {
+    persistManifest()
+    onReady(true, true)
+
+    executor.execute {
+      try {
+        execute(jobId, flag)
+      } finally {
         try {
-          execute(jobId, flag)
-        } finally {
-          // Read the counters BEFORE they are cleared below.
-          captureJobCompleted(analytics, storage, jobId, flag.isCancelled, runInterrupted, totalInRun, cellsCompletedInRun, startedAtMillis)
-          // Clear the counters BEFORE `runningJobId`, which is the `check` guard in `run()`: the moment it goes null another run may start and seed
-          // its own counters, and clearing afterwards would zero them out from under it, costing that run its `duration_ms`.
-          cancelFlag = null
-          startedAtMillis = null
-          completedInRun = 0
-          cellsCompletedInRun = 0
-          totalInRun = 0
-          // The job boundary, and the only place the cpuset baseline may be dropped. In this finally rather than at the end of `execute` because this
-          // runs on every exit: `execute` returns early when the manifest will not load, and can throw from the manifest/publish calls outside its
-          // per-cell try. Leaving the baseline behind on those paths is not a missed check but a wrong one, because `:benchmark` outlives a job by a
-          // grace period and the next job's first cell would be judged against this job's top-app state before its pocket screen has been promoted
-          // back to top-app, failing a cell that was fine.
-          //
-          // Immediately before `runningJobId`, for two reasons. That is the ordering the guard needs, since the moment it goes null the next job may
-          // start and load. And this is the only blocking IPC in this block, so everything that must happen regardless of whether `:benchmark` is
-          // answering, above all the foreground-hold release below, is already done or still to come rather than stranded behind it.
+          runCatching {
+            captureJobCompleted(analytics, storage, jobId, flag.isCancelled, runInterrupted, totalInRun, cellsCompletedInRun, startedAtMillis)
+          }
+          clearRunState(publishReset = true)
           runCatching { engine.endJob() }
-          runningJobId = null
-          coolingSinceMillis = null
-          currentBenchmarkMap = emptyMap()
-          publish(RunnerState())
-          // Release last: publish() above still mirrors over binder, so the hold must outlive it.
+        } finally {
           runCatching { host.setForegroundHold(false) }
+          synchronized(runClaimLock) {
+            runningJobId = null
+            runCatching { onStateChanged(RunnerState()) }
+          }
         }
       }
-    }
-    if (queued.isFailure) {
-      runningJobId = null
-      cancelFlag = null
-      runCatching { host.setForegroundHold(false) }
-      throw queued.exceptionOrNull() ?: IllegalStateException("Failed to queue job $jobId")
     }
   }
 
@@ -510,7 +567,14 @@ constructor(
       //
       // [cellContextSize] keeps its own copy of this fallback rather than taking this value, because the ordering comparator calls it before the
       // loop, over cells that have no iteration to hoist out of.
-      val cellType = cell.benchmarkType?.let(BenchmarkType::fromWire) ?: item.type
+      val cellType = cell.benchmarkType?.let(::benchmarkTypeOrNull) ?: item.type
+      if (cellType !in BenchmarkCatalog.RUNNABLE_TYPES) {
+        cell.runStatus = CellRunStatus.FAILED
+        cell.errorMessage = "Unsupported benchmark type on Android: ${cellType.wire}"
+        saveManifest()
+        publishCell(manifest, cell, cell.errorMessage ?: "Unsupported benchmark type", 0.0)
+        continue
+      }
 
       // Absent weights are fetched, not fatal, when the cell says what they are. That is what lets a run name a catalog model nobody has downloaded,
       // and what lets one survive the file being deleted between planning and execution. A cell with no [JobCell.modelRef] (an old manifest, or a
@@ -535,9 +599,10 @@ constructor(
             }
           storage.resolveModelFile(LocalStorage.modelRelativePath(ref.repo.reference, filename.value))
         }
-      val resolvedModelPath = storedWeights ?: ref?.let { fetch(provisioner?.ensureWeights(it) { s -> publishCell(manifest, cell, s, 0.0) }) }
+      val resolvedModelPath =
+        storedWeights ?: ref?.let { fetch(provisioner?.ensureWeights(it, { s -> publishCell(manifest, cell, s, 0.0) }, { flag.isCancelled })) }
       if (resolvedModelPath == null) {
-        cell.runStatus = CellRunStatus.FAILED
+        cell.runStatus = if (flag.isCancelled) CellRunStatus.CANCELLED else CellRunStatus.FAILED
         cell.errorMessage = fetchError ?: "Model file not found: ${File(cell.modelPath).name}. Re-download it from the Models tab."
         saveManifest()
         publishCell(manifest, cell, cell.errorMessage ?: "Model file not found", 0.0)
@@ -549,9 +614,10 @@ constructor(
           (ref as? Model.GgufVision)?.model?.let {
             storage.resolveModelFile(LocalStorage.modelRelativePath(it.repo.reference, it.mmprojFilename.value))
           }
-      val resolvedMmprojPath = storedMmproj ?: ref?.let { fetch(provisioner?.ensureMmproj(it) { s -> publishCell(manifest, cell, s, 0.0) }) }
+      val resolvedMmprojPath =
+        storedMmproj ?: ref?.let { fetch(provisioner?.ensureMmproj(it, { s -> publishCell(manifest, cell, s, 0.0) }, { flag.isCancelled })) }
       if (cell.mmprojPath != null && resolvedMmprojPath == null) {
-        cell.runStatus = CellRunStatus.FAILED
+        cell.runStatus = if (flag.isCancelled) CellRunStatus.CANCELLED else CellRunStatus.FAILED
         cell.errorMessage = fetchError ?: "mmproj file not found: ${File(cell.mmprojPath ?: "").name}. Re-download it from the Models tab."
         saveManifest()
         publishCell(manifest, cell, cell.errorMessage ?: "mmproj file not found", 0.0)
@@ -638,7 +704,9 @@ constructor(
           publishCell(manifest, cell, "Loading…", 0.0)
           resultJson =
             engine.runFreshSync(
-              benchmarkJson = item.rawJson.toString(),
+              // The entry as the server sent it, not a re-encode: a field the app does not read (`parameter_num_images`, an eval's sampling
+              // pins) still reaches the engine.
+              benchmarkJson = item.sourceJson,
               modelPath = resolvedModelPath,
               nGpuLayers = nGpuLayers,
               contextSize = contextSize,
@@ -665,7 +733,7 @@ constructor(
           }
           resultJson =
             engine.runBenchmarkSync(
-              benchmarkJson = item.rawJson.toString(),
+              benchmarkJson = item.sourceJson,
               nGpuLayers = nGpuLayers,
               mmprojPath = resolvedMmprojPath,
               progress = progressCallback,
@@ -714,6 +782,8 @@ constructor(
           // channel, or this field will report a gate that did not run.
           readinessPolicy = readiness.policy,
           benchmarkCpuAffinity = benchmarkCpuAffinity,
+          // The definition the engine was handed (as `item.sourceJson`), so the declared `benchmark_params` describe the run that happened.
+          benchmark = item.definition,
         )
         cell.runStatus = CellRunStatus.COMPLETED
         cellsCompletedInRun += 1
@@ -914,17 +984,17 @@ constructor(
      * ([BenchmarkCatalog.resolve]) so the four ladder types still resolve their context/params when the catalog is empty (offline / before the first
      * sync). Ids that resolve to nothing (VL/eval when uncatalogued) are simply absent; callers fall back to the cell's stored type / a default.
      */
-    internal fun resolveBenchmarks(manifest: JobManifest?): Map<String, BenchmarkDefinition> =
+    internal fun resolveBenchmarks(manifest: JobManifest?): Map<String, CatalogBenchmark> =
       manifest?.cells.orEmpty().map { it.benchmarkId }.distinct().mapNotNull { id -> BenchmarkCatalog.resolve(id)?.let { id to it } }.toMap()
 
-    internal fun pendingExecutionOrder(manifest: JobManifest, benchmarkMap: Map<String, BenchmarkDefinition>): List<Int> =
+    internal fun pendingExecutionOrder(manifest: JobManifest, benchmarkMap: Map<String, CatalogBenchmark>): List<Int> =
       manifest.cells.indices
         .filter { manifest.cells[it].runStatus == CellRunStatus.PENDING }
         .sortedWith(compareBy<Int> { manifest.cells[it].modelPath }.thenBy { cellContextSize(manifest.cells[it], benchmarkMap) })
 
-    internal fun cellContextSize(cell: JobCell, benchmarkMap: Map<String, BenchmarkDefinition>): Int {
+    internal fun cellContextSize(cell: JobCell, benchmarkMap: Map<String, CatalogBenchmark>): Int {
       val item = benchmarkMap[cell.benchmarkId] ?: return 4096
-      return BenchmarkContextSize.perCell(cell.benchmarkType ?: item.benchmarkType, item.rawJson)
+      return BenchmarkContextSize.perCell(item.definition)
     }
 
     /**
@@ -933,14 +1003,18 @@ constructor(
      * token counts) are distinguishable — and the model's repo tail rather than the full org/repo. Falls back to the wire type / raw id when the
      * typed definition isn't available.
      */
-    internal fun liveCellLabel(cell: JobCell, definition: BenchmarkDefinition?): String {
+    internal fun liveCellLabel(cell: JobCell, benchmark: CatalogBenchmark?): String {
+      val definition = benchmark?.definition
       val name =
         when {
           // Eval is identified by its dataset, not token params.
-          definition is BenchmarkDefinition.Eval -> definition.datasetName.ifBlank { cell.benchmarkId }
+          definition is EvalBenchmark -> definition.parameterDatasetName.ifBlank { cell.benchmarkId }
           // Same reasoning as Eval: the lmms-eval task is the identifying label, not a token count.
-          definition is BenchmarkDefinition.VlmEval -> definition.lmmsTask.ifBlank { cell.benchmarkId }
-          definition != null -> definition.type.displayName.let { base -> benchmarkParamSummary(definition)?.let { "$base · $it" } ?: base }
+          definition is VlmEvalBenchmark -> definition.parameterLmmsTask.ifBlank { cell.benchmarkId }
+          definition != null ->
+            BenchmarkCatalog.displayName(definition.benchmarkType.wire).let { base ->
+              benchmarkParamSummary(definition)?.let { "$base · $it" } ?: base
+            }
           cell.benchmarkType != null -> BenchmarkCatalog.displayName(cell.benchmarkType)
           else -> cell.benchmarkId
         }
@@ -953,22 +1027,24 @@ constructor(
      */
     private fun benchmarkParamSummary(definition: BenchmarkDefinition): String? =
       when (definition) {
-        is BenchmarkDefinition.PrefillThroughput -> "${definition.prefillTokens} tok"
-        is BenchmarkDefinition.MaxMemoryUsage -> "${definition.prefillTokens} tok"
-        is BenchmarkDefinition.DecodeThroughput -> "${definition.prefillTokens}→${definition.decodeTokens} tok"
-        is BenchmarkDefinition.EndToEndLatency -> "${definition.prefillTokens}→${definition.decodeTokens} tok"
-        is BenchmarkDefinition.VlThroughput -> {
-          val text = if (definition.textTokens > 0) " · ${definition.textTokens} tok" else ""
-          "${definition.imageWidth}×${definition.imageHeight}px$text"
+        is PrefillThroughputBenchmark -> "${definition.parameterPrefillTokens} tok"
+        is MaxMemoryUsageBenchmark -> "${definition.parameterPrefillTokens} tok"
+        is DecodeThroughputBenchmark -> "${definition.parameterPrefillTokens}→${definition.parameterDecodeTokens} tok"
+        is EndToEndLatencyBenchmark -> "${definition.parameterPrefillTokens}→${definition.parameterDecodeTokens} tok"
+        is VlThroughputBenchmark -> {
+          val text = if (definition.parameterTextTokens.value > 0) " · ${definition.parameterTextTokens} tok" else ""
+          "${definition.parameterImageWidth}×${definition.parameterImageHeight}px$text"
         }
-        is BenchmarkDefinition.Eval -> null
-        is BenchmarkDefinition.VlmEval -> null
+        is EvalBenchmark,
+        is VlmEvalBenchmark,
+        is VlMaxMemoryBenchmark,
+        is VlSpecDecodeBenchmark -> null
       }
 
     fun planCells(
       models: List<ModelFile>,
       mmprojFiles: List<ModelFile>,
-      benchmarks: List<BenchmarkDefinition>,
+      benchmarks: List<CatalogBenchmark>,
       selectedMmprojPaths: Set<String>,
     ): MutableList<JobCell> {
       val selectedMmprojs = mmprojFiles.filter { selectedMmprojPaths.contains(it.path) }

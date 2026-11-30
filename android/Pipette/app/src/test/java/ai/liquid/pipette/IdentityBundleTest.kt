@@ -126,9 +126,37 @@ class IdentityBundleTest {
     val record = recordOf(bundle())
 
     assertEquals(IdentityBundle.CURRENT_VERSION, record.getInt("version"))
+    assertEquals("ev1_a3f8c2d1", record.getString("client_id"))
+    assertEquals("https://pipette.liquid.ai", record.getString("server_url"))
     assertEquals(0, record.getJSONObject("device_labels").length())
     assertTrue("settings is an explicit null, which iOS reads as absent", record.isNull("settings"))
     assertEquals(0, record.getJSONObject("model_tokens").length())
+  }
+
+  /**
+   * A flat version-1 bundle written by `pipette-cli` or iOS (top-level `client_id` and `server_url`, with no nested `registration` object) imports
+   * directly on Android, and trims surrounding whitespace and trailing server slashes the way the Rust and Swift decoders do.
+   */
+  @Test
+  fun aFlatCliOrIosBundleImportsWithoutANestedRegistrationObject() {
+    val flatRecord =
+      JSONObject()
+        .put("version", 1)
+        .put("client_id", "  ev1_flat_99  ")
+        .put("server_url", " https://collector.pipette.liquid.ai/\n")
+        .put("private_key_hex", "  ${privateKeyHex().value}\n")
+        .put("user_token", "hf_flat")
+        .put("model_tokens", JSONObject().put("gguf-text://repo=LiquidAI/LFM2.5-350M-GGUF&path=LFM2.5-350M-Q4_0.gguf", "hf_model"))
+
+    val restored = decoded(tokenOf(flatRecord))
+
+    assertEquals("ev1_flat_99", restored.registration.clientId)
+    assertEquals("https://collector.pipette.liquid.ai", restored.registration.serverUrl)
+    assertEquals("", restored.registration.status)
+    assertEquals("", restored.registration.organization)
+    assertEquals(privateKeyHex().value, restored.privateKeyHex.value)
+    assertEquals("hf_flat", restored.userToken)
+    assertEquals(1, restored.modelTokenCount)
   }
 
   /**
@@ -158,6 +186,14 @@ class IdentityBundleTest {
   @Test
   fun aBundleWithNoTokenCarriesNone() {
     val restored = decoded(bundle(userToken = null).encode())
+
+    assertNull(restored.userToken)
+    assertEquals(0, restored.tokenCount)
+  }
+
+  @Test
+  fun aBundleWithWhitespaceUserTokenCarriesNone() {
+    val restored = decoded(bundle(userToken = "   ").encode())
 
     assertNull(restored.userToken)
     assertEquals(0, restored.tokenCount)
@@ -229,8 +265,12 @@ class IdentityBundleTest {
         ),
         Triple(
           "a registration naming no client",
-          { r: JSONObject -> r.put("registration", JSONObject().put("status", "approved")) },
-          "its `registration` has no `client_id` and `server_url`",
+          { r: JSONObject ->
+            r.remove("client_id")
+            r.remove("server_url")
+            r.put("registration", JSONObject().put("status", "approved"))
+          },
+          "its `client_id` is not a usable client id",
         ),
       )
     for ((description, patch, expected) in cases) {
@@ -240,6 +280,93 @@ class IdentityBundleTest {
 
       assertTrue("$description: expected '$expected', got '$reason'", reason.contains(expected))
     }
+  }
+
+  /** A present flat field that fails validation refuses, rather than silently restoring the nested identity instead. */
+  @Test
+  fun aPresentButUnusableFlatFieldIsRefused() {
+    val record = recordOf(bundle()).put("server_url", "https://pipette.liquid.ai?tenant=a")
+    assertTrue(refusal(tokenOf(record)).reason.contains("server_url"))
+  }
+
+  /** Fields present in the wrong JSON kind refuse instead of coercing, as the typed decoders on the other clients refuse them. */
+  @Test
+  fun wrongKindFieldsAreRefusedRatherThanCoerced() {
+    val numericId = recordOf(bundle()).put("client_id", 42)
+    assertTrue(refusal(tokenOf(numericId)).reason.contains("client_id"))
+
+    val stringVersion = recordOf(bundle()).put("version", "1")
+    assertTrue(refusal(tokenOf(stringVersion)).reason.contains("version"))
+
+    val numericKey = recordOf(bundle()).put("private_key_hex", 42)
+    assertTrue(refusal(tokenOf(numericKey)).reason.contains("private_key_hex"))
+
+    val wrappedVersion = recordOf(bundle()).toString().replace("\"version\":1", "\"version\":4294967297")
+    assertTrue(refusal(IdentityBundle.base64url(wrappedVersion)).reason.contains("version"))
+
+    val stringRegistration = recordOf(bundle()).put("registration", "not-an-object")
+    assertTrue(refusal(tokenOf(stringRegistration)).reason.contains("registration"))
+
+    // Raw text, because org.json writes a stored 1.0 double as 1: only the text form keeps the float kind a foreign encoder would send.
+    val floatVersion = recordOf(bundle()).toString().replace("\"version\":1", "\"version\":1.0")
+    assertTrue(refusal(IdentityBundle.base64url(floatVersion)).reason.contains("version"))
+  }
+
+  /** A present but empty flat client id refuses instead of silently restoring the nested identity. */
+  @Test
+  fun aPresentButEmptyFlatClientIdIsRefused() {
+    val record = recordOf(bundle()).put("client_id", "")
+    assertTrue(refusal(tokenOf(record)).reason.contains("client_id"))
+  }
+
+  /** A nested copy with an unusable id still contributes its remaining fields under the valid flat identity. */
+  @Test
+  fun nestedFieldsRestoreUnderAValidFlatIdentity() {
+    val nested = JSONObject(recordOf(bundle()).getJSONObject("registration").toString()).put("client_id", "ev1.a")
+    val record = recordOf(bundle()).put("registration", nested)
+
+    val restored = decoded(tokenOf(record))
+
+    assertEquals("ev1_a3f8c2d1", restored.registration.clientId)
+    assertEquals("approved", restored.registration.status)
+  }
+
+  /** A nested registration of null falls back to the flat identity instead of refusing a usable bundle. */
+  @Test
+  fun aNullNestedRegistrationFallsBackToTheFlatIdentity() {
+    val record = recordOf(bundle()).put("registration", JSONObject.NULL)
+
+    val restored = decoded(tokenOf(record))
+
+    assertEquals("ev1_a3f8c2d1", restored.registration.clientId)
+    assertEquals("https://pipette.liquid.ai", restored.registration.serverUrl)
+  }
+
+  /** Ids and URLs no consumer can use refuse at decode, in both copies, as the CLI and iOS refuse them. */
+  @Test
+  fun unusableIdentityFieldsAreRefused() {
+    val dotted =
+      recordOf(bundle())
+        .put("client_id", "ev1.a")
+        .put("registration", JSONObject(recordOf(bundle()).getJSONObject("registration").toString()).put("client_id", "ev1.a"))
+    assertTrue(refusal(tokenOf(dotted)).reason.contains("client_id"))
+
+    val queried =
+      recordOf(bundle())
+        .put("server_url", "https://pipette.liquid.ai?tenant=a")
+        .put(
+          "registration",
+          JSONObject(recordOf(bundle()).getJSONObject("registration").toString()).put("server_url", "https://pipette.liquid.ai?tenant=a"),
+        )
+    assertTrue(refusal(tokenOf(queried)).reason.contains("server_url"))
+  }
+
+  /** The Hugging Face token rides beside the key, so the same print protection covers it. */
+  @Test
+  fun theBundleDoesNotPrintItsToken() {
+    val rendered = bundle(userToken = "hf_secret_value").toString()
+
+    assertFalse(rendered, rendered.contains("hf_secret_value"))
   }
 
   /** A version this build cannot read is reported *as a version*, which is why the probe reads it before the rest of the record. */

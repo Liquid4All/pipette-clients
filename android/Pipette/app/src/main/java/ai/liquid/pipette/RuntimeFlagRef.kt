@@ -81,9 +81,9 @@ data class RuntimeFlagRef(
   }
 
   /**
-   * Persisted / submitted form: the set knobs only. Key order is `org.json`'s own and therefore unspecified, which is why
-   * [SubmissionRef.runtimeFlags] canonicalizes (sorted keys, no whitespace) before anything reaches the wire. Matches plan-types
-   * `RuntimeFlags::submission_value`.
+   * Persisted form, the job manifest's: the set knobs only, in `org.json`'s own (unspecified) key order. Not the wire form:
+   * [SubmissionRef.runtimeFlags] builds `runtime_flags` from the plan-types mirror's ref instead, and falls back to this knob set only for a value
+   * the mirror cannot hold.
    */
   fun toJson(): JSONObject =
     JSONObject().apply {

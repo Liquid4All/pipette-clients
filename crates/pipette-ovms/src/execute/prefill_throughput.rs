@@ -31,6 +31,7 @@ use crate::server;
 )]
 pub(super) fn run(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: PrefillThroughputOvmsOpenvino,
     install: &ResolvedOvmsInstall,
     model: &ResolvedOpenvinoModel,
@@ -82,7 +83,15 @@ pub(super) fn run(
     let sampler = Sampler::start(ovms.pid(), SupportedWatch::OBSERVE)?;
     let ready = server::ready(&url)?;
     observer.outside(|| ovms.wait_ready(server::READY_TIMEOUT, ready))?;
-    let result = measure(benchmark, readiness_gate, observer, &http, &url, &prompt);
+    let result = measure(
+        benchmark,
+        reps,
+        readiness_gate,
+        observer,
+        &http,
+        &url,
+        &prompt,
+    );
     let (memory, _) = sampler.stop();
     let result_data = result.map_err(|err| err.context(ovms.stop_with_tail()))?;
     Ok(RunResponseBuilder::new(result_data)
@@ -94,6 +103,7 @@ pub(super) fn run(
 
 fn measure(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     readiness_gate: ReadinessGate,
     observer: MeasurementObserver<'_>,
     http: &HttpClient,
@@ -106,7 +116,7 @@ fn measure(
     let in_flight = benchmark.parameter_batch_size.in_flight()?;
     measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,
@@ -162,6 +172,7 @@ data: [DONE]\n\n";
         let observer = MeasurementObserver::QUIET;
         let result_data = measure(
             &benchmark,
+            pipette_plan_types::DEFAULT_REPS,
             &|| Ok(()),
             observer,
             &HttpClient::loopback("pipette", Duration::from_secs(5))?,
@@ -177,7 +188,10 @@ data: [DONE]\n\n";
             "{result_data:?}"
         );
         let slots = usize::try_from(batch_size)?;
-        assert_eq!(completions.calls(), 1 + (measurement::REPS + 1) * slots);
+        assert_eq!(
+            completions.calls(),
+            1 + (pipette_plan_types::DEFAULT_REPS.get() + 1) * slots
+        );
         Ok(())
     }
 }

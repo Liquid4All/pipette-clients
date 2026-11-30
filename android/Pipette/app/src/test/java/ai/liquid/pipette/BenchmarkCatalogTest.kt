@@ -1,7 +1,9 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.fakes.CatalogBenchmarks
 import ai.liquid.pipette.fakes.InMemoryBenchmarkStore
-import org.json.JSONArray
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.DecodeThroughputBenchmark
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,18 +21,21 @@ class BenchmarkCatalogTest {
   private val ladder = listOf(100, 256, 512, 1024, 2048, 4096, 8192)
 
   /** A full server-shaped catalog: every kind across the full ladder, plus a pure-decode variant, a VL size, and an eval. */
-  private fun serverCatalog(): List<BenchmarkDefinition> {
-    val list = mutableListOf<BenchmarkDefinition>()
+  private fun serverCatalog(): List<CatalogBenchmark> {
+    val list = mutableListOf<CatalogBenchmark>()
     for (t in ladder) {
-      list += BenchmarkDefinition.PrefillThroughput(BenchmarkId.parse("prefill_throughput_$t"), t)
-      list += BenchmarkDefinition.DecodeThroughput(BenchmarkId.parse("decode_throughput_${t}_100"), t, 100)
-      list += BenchmarkDefinition.EndToEndLatency(BenchmarkId.parse("end_to_end_latency_${t}_256"), t, 256)
-      list += BenchmarkDefinition.MaxMemoryUsage(BenchmarkId.parse("max_memory_usage_$t"), t)
+      list += CatalogBenchmarks.prefill("prefill_throughput_$t", t)
+      list += CatalogBenchmarks.decode("decode_throughput_${t}_100", t, 100)
+      list += CatalogBenchmarks.endToEnd("end_to_end_latency_${t}_256", t, 256)
+      list += CatalogBenchmarks.maxMemory("max_memory_usage_$t", t)
     }
     // A pure-decode variant the server lists but the old hardcoded ladder never produced — one of the four PIP-335 reported missing on Android.
-    list += BenchmarkDefinition.DecodeThroughput(BenchmarkId.parse("decode_throughput_0_32"), 0, 32)
-    list += BenchmarkDefinition.VlThroughput(BenchmarkId.parse("vl_throughput_256x256_32_128"), 256, 256, 32, 128)
-    list += BenchmarkDefinition.Eval(BenchmarkId.parse("eval_smoke"), "eval_smoke", "local", 4, null, null)
+    list += CatalogBenchmarks.decode("decode_throughput_0_32", 0, 32)
+    list += CatalogBenchmarks.vl("vl_throughput_256x256_32_128", 256, 256, 32, 128)
+    list += CatalogBenchmarks.eval("eval_smoke", "eval_smoke", "local", 4)
+    // The two VL kinds the mirror decodes and no Android engine runs.
+    list += CatalogBenchmarks.parse(CatalogBenchmarks.VL_MAX_MEMORY_JSON)
+    list += CatalogBenchmarks.parse(CatalogBenchmarks.VL_SPEC_DECODE_JSON)
     return list
   }
 
@@ -103,7 +108,7 @@ class BenchmarkCatalogTest {
   @Test
   fun loadPopulatesAllAndResolvesHiddenIdsById() {
     val store = InMemoryBenchmarkStore()
-    store.writeIndex(JSONArray(serverCatalog().map { it.toJson() }).toString())
+    store.writeIndex(CatalogBenchmarks.indexJson(serverCatalog()))
     try {
       BenchmarkCatalog.load(store)
       // `all` keeps everything (VL, eval, 8192) so historical results resolve, even though they aren't selectable.
@@ -112,9 +117,12 @@ class BenchmarkCatalogTest {
       assertNotNull("VL resolves via byId", BenchmarkCatalog.byId("vl_throughput_256x256_32_128"))
       assertNull(BenchmarkCatalog.byId("not_a_benchmark"))
       val decode = BenchmarkCatalog.byId("decode_throughput_512_100")
-      assertTrue(decode is BenchmarkDefinition.DecodeThroughput)
-      assertEquals(512, (decode as BenchmarkDefinition.DecodeThroughput).prefillTokens)
-      assertEquals(100, decode.decodeTokens)
+      val typed = decode?.definition as DecodeThroughputBenchmark
+      assertEquals(512, typed.parameterPrefillTokens.value)
+      assertEquals(100, typed.parameterDecodeTokens.value)
+      // The two VL kinds with no Android runner are cached and resolvable, so a historical id still names them.
+      assertNotNull(BenchmarkCatalog.byId("vl_max_memory_224x336_t0_f2"))
+      assertNotNull(BenchmarkCatalog.byId("vl_spec_decode_mmspec_test_gqa_k8"))
     } finally {
       // Reset the shared singleton so other tests see an empty catalog.
       BenchmarkCatalog.load(InMemoryBenchmarkStore())
@@ -141,7 +149,7 @@ class BenchmarkCatalogTest {
 
   @Test
   fun matchesSearchByIdTypeAndLabel() {
-    val decode = BenchmarkDefinition.DecodeThroughput(BenchmarkId.parse("decode_throughput_512_100"), 512, 100)
+    val decode = CatalogBenchmarks.decode("decode_throughput_512_100", 512, 100)
     assertTrue(BenchmarkCatalog.matchesSearch(decode, ""))
     assertTrue(BenchmarkCatalog.matchesSearch(decode, "decode"))
     assertTrue(BenchmarkCatalog.matchesSearch(decode, "512"))
@@ -149,9 +157,47 @@ class BenchmarkCatalogTest {
   }
 
   @Test
-  fun onlyMaxMemoryRequiresAFreshLoad() {
+  fun onlyTheMemoryKindsAndSpecDecodeRequireAFreshLoad() {
     // Asserted over the whole enum rather than the one true case, so a new benchmark type has to answer this question deliberately instead of
-    // defaulting to "reuse the resident model". Mirrors iOS `BenchmarkType.requiresFreshLoad`.
-    assertEquals(setOf(BenchmarkType.MAX_MEMORY_USAGE), BenchmarkType.entries.filter { it.requiresFreshLoad }.toSet())
+    // defaulting to "reuse the resident model". Mirrors iOS `BenchmarkType.requiresFreshLoad`, whose set this is now that the enum is the mirror's.
+    assertEquals(
+      setOf(BenchmarkType.MAX_MEMORY_USAGE, BenchmarkType.VL_MAX_MEMORY, BenchmarkType.VL_SPEC_DECODE),
+      BenchmarkType.entries.filter { it.requiresFreshLoad }.toSet(),
+    )
+  }
+
+  @Test
+  fun onlyVisionKindsRequireAVisionProjector() {
+    assertEquals(
+      setOf(BenchmarkType.VL_THROUGHPUT, BenchmarkType.VL_MAX_MEMORY, BenchmarkType.VL_SPEC_DECODE, BenchmarkType.VLM_EVAL),
+      BenchmarkType.entries.filter { it.requiresVisionProjector }.toSet(),
+    )
+  }
+
+  @Test
+  fun theVlKindsWithNoAndroidRunnerDecodeButAreNeverSelectable() {
+    // Both decode (the sync keeps them), and neither is offered or runnable when named.
+    val ids = BenchmarkCatalog.selectable(serverCatalog()).map { it.benchmarkId.value }
+    assertFalse("vl_max_memory is never offered", ids.contains("vl_max_memory_224x336_t0_f2"))
+    assertFalse("vl_spec_decode is never offered", ids.contains("vl_spec_decode_mmspec_test_gqa_k8"))
+    assertFalse(BenchmarkType.VL_MAX_MEMORY in BenchmarkCatalog.RUNNABLE_TYPES)
+    assertFalse(BenchmarkType.VL_SPEC_DECODE in BenchmarkCatalog.RUNNABLE_TYPES)
+  }
+
+  @Test
+  fun anIdTheCatalogLacksIsRebuiltOntoTheMirrorWithItsEncodingAsTheEngineInput() {
+    // The parseId fallback: no catalog, so the run path rebuilds the ladder definition from the id and hands the engine its PlanJson encoding.
+    val rebuilt = checkNotNull(BenchmarkCatalog.resolve("decode_throughput_512_100"))
+    val typed = rebuilt.definition as DecodeThroughputBenchmark
+    assertEquals(512, typed.parameterPrefillTokens.value)
+    assertEquals(100, typed.parameterDecodeTokens.value)
+    assertEquals(
+      """{"benchmark_type":"decode_throughput","benchmark_id":"decode_throughput_512_100","parameter_prefill_tokens":512,""" +
+        """"parameter_decode_tokens":100,"parameter_batch_size":1}""",
+      rebuilt.sourceJson,
+    )
+    // A decode count of zero is one the crate refuses, so the id rebuilds to nothing rather than to a run of nothing.
+    assertNull(CatalogBenchmark.parseId("decode_throughput_512_0"))
+    assertNull(CatalogBenchmark.parseId("vl_throughput_256x256_32_128"))
   }
 }

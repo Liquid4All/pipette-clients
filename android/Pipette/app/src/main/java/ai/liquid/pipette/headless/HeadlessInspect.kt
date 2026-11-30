@@ -1,12 +1,15 @@
 package ai.liquid.pipette.headless
 
-import ai.liquid.pipette.BenchmarkDefinition
+import ai.liquid.pipette.CatalogBenchmark
+import ai.liquid.pipette.HfToken
 import ai.liquid.pipette.IdentityBundle
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.ManagementClient
 import ai.liquid.pipette.ModelFile
 import ai.liquid.pipette.PrivateKeyHex
 import ai.liquid.pipette.RegistrationData
+import ai.liquid.pipette.plantypes.escapedQuoted
+import ai.liquid.pipette.plantypes.escapedText
 import java.util.Locale
 
 /**
@@ -52,7 +55,7 @@ object HeadlessInspect {
     val jobRunning: Boolean,
     val models: List<ModelFile>,
     val manifests: List<JobManifest>,
-    val benchmarks: List<BenchmarkDefinition>,
+    val benchmarks: List<CatalogBenchmark>,
     /**
      * The ids the New Job picker would offer, as a set.
      *
@@ -96,13 +99,13 @@ object HeadlessInspect {
      */
     val privateKeyUnreadable: Boolean = false,
     /**
-     * The stored Hugging Face token, gathered only for the verbs [HeadlessVerb.readsIdentity] names, so `auth-export` can carry it.
+     * The stored Hugging Face token, gathered only for `auth-export`, the one verb that carries it.
      *
      * A credential, and it is here rather than in the bundle's own gathering because the bundle is built by a pure function. It is never printed on
      * its own: what reaches the log is the token count and the base64url bundle that contains it.
      */
-    val hfToken: String? = null,
-    /** What `GET /clients/me` returned, for [HeadlessVerb.needsNetwork]. Null when the fetch was not attempted or did not succeed. */
+    val hfToken: HfToken? = null,
+    /** What `GET /clients/me` returned, for [HeadlessVerb.needsProfileFetch]. Null when the fetch was not attempted or did not succeed. */
     val profile: ManagementClient.ClientProfile? = null,
     /**
      * Why [profile] is null despite the verb asking for it, or null when the fetch was never attempted.
@@ -111,6 +114,10 @@ object HeadlessInspect {
      * activity reports in its own generic vocabulary.
      */
     val profileFailure: String? = null,
+    /** Count of completed cells on disk with no `serverJobId`, gathered for `auth-reset` so it can refuse unforced resets that orphan results. */
+    val unsubmittedResults: Int = 0,
+    /** Remote catalog size without local seeds, gathered for `auth-reset`, whose report counts what `clearRemote` removes. */
+    val remoteBenchmarkCount: Int = 0,
   )
 
   /**
@@ -199,7 +206,15 @@ object HeadlessInspect {
       HeadlessVerb.RESULTS_DELETE,
       HeadlessVerb.MODELS_DELETE,
       HeadlessVerb.MODELS_RM,
-      HeadlessVerb.AUTH_IMPORT -> null
+      HeadlessVerb.AUTH_IMPORT,
+      HeadlessVerb.JOB_RUN,
+      HeadlessVerb.MODELS_PULL,
+      HeadlessVerb.AUTH_REGISTER,
+      HeadlessVerb.AUTH_RESET,
+      HeadlessVerb.AUTH_SET_DEVICE,
+      HeadlessVerb.JOB_SUBMIT,
+      HeadlessVerb.SYNC,
+      HeadlessVerb.BENCHMARKS_INIT_LOCAL -> null
       HeadlessVerb.AUTH_WHOAMI -> whoami(facts)?.let { listOf(it) }
       HeadlessVerb.AUTH_ME -> facts.profile?.let { listOf(profile(it)) }
       HeadlessVerb.AUTH_EXPORT -> export(facts)
@@ -243,7 +258,8 @@ object HeadlessInspect {
     when {
       facts.registration == null -> "this device holds no registration; register it from Settings, and there is no client_id until it does"
       facts.privateKeyHex == null ->
-        "this device holds a registration for client_id=${facts.registration.clientId} but no signing key, so it can neither sign nor be exported"
+        "this device holds a registration for client_id=${escapedQuoted(facts.registration.clientId)} but no signing key, " +
+          "so it can neither sign nor be exported"
       else -> "the stored signing key does not yield a public key, so there is nothing this device could be approved for"
     }
 
@@ -259,7 +275,7 @@ object HeadlessInspect {
   private fun whoami(facts: Facts): String? {
     val registration = facts.registration ?: return null
     val publicKey = facts.privateKeyHex?.let(IdentityBundle::publicKeyHexOf) ?: return null
-    return "auth-whoami client_id=${registration.clientId} public_key=$publicKey"
+    return "auth-whoami client_id=${escapedText(registration.clientId, quoted = true)} public_key=$publicKey"
   }
 
   /**
@@ -293,10 +309,11 @@ object HeadlessInspect {
     val registration = facts.registration ?: return null
     val privateKeyHex = facts.privateKeyHex ?: return null
     val publicKey = IdentityBundle.publicKeyHexOf(privateKeyHex) ?: return null
-    val bundle = IdentityBundle(privateKeyHex = privateKeyHex, registration = registration, userToken = facts.hfToken)
+    val bundle = IdentityBundle(privateKeyHex = privateKeyHex, registration = registration, userToken = facts.hfToken?.value)
     val token = bundle.encode()
     return listOf(
-      "auth-export client_id=${registration.clientId} server_url=${registration.serverUrl} public_key=$publicKey " +
+      "auth-export client_id=${escapedText(registration.clientId, quoted = true)} " +
+        "server_url=${escapedText(registration.serverUrl, quoted = true)} public_key=$publicKey " +
         "device_labels=no settings=no hf_tokens=${bundle.tokenCount} bytes=${token.length}",
       "auth-export bundle=$token",
     )
@@ -373,7 +390,7 @@ object HeadlessInspect {
     return withCount("benchmark", matching.map { benchmark(it, facts.selectableIds) })
   }
 
-  private fun benchmark(definition: BenchmarkDefinition, selectableIds: Set<String>): String =
+  private fun benchmark(definition: CatalogBenchmark, selectableIds: Set<String>): String =
     "benchmark id=${definition.benchmarkId} type=${definition.benchmarkType} selectable=${definition.benchmarkId.toString() in selectableIds}"
 
   /**

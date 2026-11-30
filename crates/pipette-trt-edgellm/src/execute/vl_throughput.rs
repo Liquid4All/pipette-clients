@@ -26,6 +26,7 @@ use crate::server::{self, Launch, READY_TIMEOUT};
 
 pub fn run(
     benchmark: &VlThroughputBenchmark,
+    reps: NonZeroUsize,
     benchmark_flags: &BenchmarkFlagRef,
     launch: &Launch,
     readiness_gate: ReadinessGate,
@@ -61,7 +62,7 @@ pub fn run(
         // vision cache, so the entry can require the same counts from each.
         let result_data = measurement::vl_throughput(
             benchmark,
-            NonZeroUsize::try_from(measurement::REPS)?,
+            reps,
             readiness_gate,
             observer,
             MeasurementWarmup::Once,

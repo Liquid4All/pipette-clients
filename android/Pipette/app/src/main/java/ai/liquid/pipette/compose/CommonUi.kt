@@ -1,7 +1,7 @@
 package ai.liquid.pipette.compose
 
 import ai.liquid.pipette.AccentKind
-import ai.liquid.pipette.BenchmarkDefinition
+import ai.liquid.pipette.CatalogBenchmark
 import ai.liquid.pipette.JobCell
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.ModelFile
@@ -90,7 +90,7 @@ data class BenchmarkGroupUi(
   val items: List<BenchmarkItemUi>,
 )
 
-data class BenchmarkItemUi(val id: String, val label: String, val enabled: Boolean, val checked: Boolean, val definition: BenchmarkDefinition)
+data class BenchmarkItemUi(val id: String, val label: String, val enabled: Boolean, val checked: Boolean, val definition: CatalogBenchmark)
 
 data class MmprojRowUi(val path: String, val label: String, val checked: Boolean)
 

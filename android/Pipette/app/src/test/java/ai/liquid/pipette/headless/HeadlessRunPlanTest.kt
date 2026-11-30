@@ -1,6 +1,8 @@
 package ai.liquid.pipette.headless
 
+import ai.liquid.pipette.BenchmarkCatalog
 import ai.liquid.pipette.ModelFile
+import ai.liquid.pipette.fakes.InMemoryBenchmarkStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,5 +81,32 @@ class HeadlessRunPlanTest {
     assertTrue("$selection", selection is HeadlessRunPlan.BenchmarkSelection.Resolved)
     val resolved = (selection as HeadlessRunPlan.BenchmarkSelection.Resolved).definitions
     assertEquals(listOf("prefill_throughput_512", "decode_throughput_512_128"), resolved.map { it.benchmarkId.value })
+  }
+
+  /** Non-runnable catalog types (`vl_max_memory`, `vl_spec_decode`) are filtered out of headless selection. */
+  @Test
+  fun nonRunnableCatalogBenchmarksAreRejected() {
+    val catalogStore =
+      InMemoryBenchmarkStore().apply {
+        writeIndex(
+          """
+          [{"benchmark_id":"vl_max_memory_224x336_t0_f2",
+            "benchmark_type":"vl_max_memory",
+            "parameter_image_height":336,
+            "parameter_image_width":224,
+            "parameter_num_images":2,
+            "parameter_text_tokens":0}]
+          """
+            .trimIndent()
+        )
+      }
+    BenchmarkCatalog.load(catalogStore)
+    try {
+      assertTrue(BenchmarkCatalog.byId("vl_max_memory_224x336_t0_f2") != null)
+      val selection = HeadlessRunPlan.selectBenchmarks(listOf("vl_max_memory_224x336_t0_f2"))
+      assertEquals(HeadlessRunPlan.BenchmarkSelection.Unknown(listOf("vl_max_memory_224x336_t0_f2")), selection)
+    } finally {
+      BenchmarkCatalog.load(InMemoryBenchmarkStore())
+    }
   }
 }

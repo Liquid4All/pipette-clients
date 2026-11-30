@@ -28,3 +28,7 @@
 	path = vendor/llamacpp-lfm3
 	url = https://github.com/ggml-org/llama.cpp.git
 	shallow = true
+[submodule "vendor/llamacpp-b12645"]
+	path = vendor/llamacpp-b12645
+	url = https://github.com/ggml-org/llama.cpp.git
+	shallow = true

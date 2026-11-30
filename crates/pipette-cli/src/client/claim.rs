@@ -13,7 +13,7 @@ use pipette_mgmt_client::types::ClaimedJob;
 use pipette_plan_types::{ClientRunSpec, RunSpecError};
 
 use crate::hf_auth::inject_env_hf_token;
-use crate::run::refuse_foreign_os;
+use crate::run::{refuse_foreign_os, require_runnable_runtime};
 
 /// A claim no client can run: its payload is unreadable or self-contradictory.
 ///
@@ -90,6 +90,7 @@ pub(crate) fn run_spec_from_claim(job: &ClaimedJob) -> anyhow::Result<ClientRunS
     spec.validate()
         .map_err(|source| UnrunnableClaimError::Invalid { source })?;
     refuse_foreign_os(&spec.runtime, std::env::consts::OS)?;
+    require_runnable_runtime(&spec.runtime)?;
     Ok(spec)
 }
 
@@ -373,6 +374,35 @@ mod tests {
             "{err:#}"
         );
         assert!(!crate::client::worker::protocol::classify_run_error(&err));
+        Ok(())
+    }
+
+    /// A runtime this build has no engine for is refused at claim decode before
+    /// any benchmark fetch, coded as `harness_error`, and left retriable so an
+    /// eligible client in the fleet can still run it.
+    #[test]
+    fn an_unrunnable_runtime_claim_is_refused_and_stays_retriable() -> anyhow::Result<()> {
+        let job = claim_with(
+            "prefill_throughput_256",
+            "prefill_throughput_256",
+            serde_json::json!({
+                "model": { "type": "apple_foundation_text" },
+                "runtime": { "type": "apple_foundation" },
+            }),
+        )?;
+        let err = run_spec_from_claim(&job)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("an app runtime claim must be refused by the CLI"))?;
+        assert!(
+            err.downcast_ref::<crate::run::UnrunnableRuntimeError>()
+                .is_some(),
+            "{err:#}"
+        );
+        assert!(crate::client::worker::protocol::classify_run_error(&err));
+        assert_eq!(
+            crate::client::worker::protocol::failure_code(&err),
+            Some(pipette_plan_types::FailureCode::HarnessError)
+        );
         Ok(())
     }
 }

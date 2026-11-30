@@ -111,6 +111,26 @@
       "refused": [-1, 2147483648]
     }
   },
+  "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.json": {
+    "/benchmark_flags/readiness/max_wait_secs": {
+      "accepted": [0, 18446744073709551615],
+      "refused": [-1]
+    }
+  },
+  "client_run_spec/gguf_text.huggingface.llamacpp_apk_pipette.android-arm64-v8.decode_throughput.llamacpp_apk_pipette.gguf_text.none.json": {
+    "/runtime_flags/ctx_size": {
+      "accepted": [0, 4294967295],
+      "refused": [-1, 4294967296]
+    },
+    "/runtime_flags/n_ubatch": {
+      "accepted": [0, 4294967295],
+      "refused": [-1, 4294967296]
+    },
+    "/runtime_flags/number_gpu_layers": {
+      "accepted": [0, 4294967295],
+      "refused": [-1, 4294967296]
+    }
+  },
   "client_run_spec/gguf_text.huggingface.llamacpp_ios_pipette.ios-arm64.decode_throughput.llamacpp_ios_pipette.gguf_text.json": {
     "/benchmark_flags/readiness/max_wait_secs": {
       "accepted": [0, 18446744073709551615],

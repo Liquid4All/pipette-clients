@@ -50,6 +50,7 @@ fn request(
     );
     flags.device = Some(device.clone());
     Ok(RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(serde_json::from_value(serde_json::json!({
             "type": "ovms", "source": "absolute_dir", "dir": install,
             "flavor": if cfg!(windows) { "windows-x64" } else { "ubuntu24-x64" }

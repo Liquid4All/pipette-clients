@@ -165,6 +165,7 @@ impl Fixture {
             .to_vec();
         edit(&mut flags);
         let req = pipette_plan_types::RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime_flags: Some(RuntimeFlags::try_from(flags)?),
             ..req
         };

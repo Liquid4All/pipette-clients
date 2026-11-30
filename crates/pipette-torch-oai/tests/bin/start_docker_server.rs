@@ -38,6 +38,7 @@ fn main() -> anyhow::Result<()> {
     };
     let (name, tag) = image.split_once(':').context("the image names no tag")?;
     let req = RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(Runtime::DockerVllm(DockerVllm {
             image_name: NonEmptyString::try_new(name.to_owned())?,
             image_tag: NonEmptyString::try_new(tag.to_owned())?,

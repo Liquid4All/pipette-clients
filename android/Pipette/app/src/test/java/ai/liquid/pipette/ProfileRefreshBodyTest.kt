@@ -158,6 +158,36 @@ class ProfileRefreshBodyTest {
     assertEquals(null, storage.loadRegistration())
   }
 
+  @Test
+  fun `backfills blank organization and contactEmail from flat bundle import`() {
+    storage.saveRegistration(
+      RegistrationData(
+        clientId = "ev1_a3f8c2d1",
+        status = "",
+        serverUrl = "https://pipette.liquid.ai",
+        organization = "",
+        contactEmail = "",
+        registeredAt = "",
+      )
+    )
+
+    service.storeStatus(status = "approved", organization = "Liquid AI", contactEmail = "ops@liquid.ai", expectedClientId = "ev1_a3f8c2d1")
+
+    val loaded = storage.loadRegistration()
+    assertEquals("approved", loaded?.status)
+    assertEquals("Liquid AI", loaded?.organization)
+    assertEquals("ops@liquid.ai", loaded?.contactEmail)
+  }
+
+  @Test
+  fun `ignores status write when identity changed mid refresh`() {
+    storage.saveRegistration(registration(status = "pending").copy(clientId = "ev1_replaced"))
+
+    service.storeStatus(status = "approved", expectedClientId = "ev1_a3f8c2d1")
+
+    assertEquals("pending", storage.loadRegistration()?.status)
+  }
+
   private fun registration(status: String) =
     RegistrationData(
       clientId = "ev1_a3f8c2d1",

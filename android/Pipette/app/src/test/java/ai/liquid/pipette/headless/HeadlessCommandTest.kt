@@ -2,6 +2,7 @@ package ai.liquid.pipette.headless
 
 import ai.liquid.pipette.ModelUri
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -167,6 +168,12 @@ class HeadlessCommandTest {
     assertTrue("and says so explicitly when asked", ok(coordinate + ("submit" to "1")).submit)
   }
 
+  private fun mutate(args: Map<String, String>): HeadlessCommand.Query {
+    val parsed = HeadlessCommand.parse(args)
+    assertTrue("expected a mutation, got $parsed", parsed is HeadlessCommand.Parsed.Mutate)
+    return (parsed as HeadlessCommand.Parsed.Mutate).query
+  }
+
   private fun inspect(args: Map<String, String>): HeadlessCommand.Query {
     val parsed = HeadlessCommand.parse(args)
     assertTrue("expected an inspection, got $parsed", parsed is HeadlessCommand.Parsed.Inspect)
@@ -199,10 +206,15 @@ class HeadlessCommandTest {
       HeadlessVerb.RESULTS_SHOW,
       HeadlessVerb.RESULTS_DELETE -> mapOf("result" to "cell-a")
       HeadlessVerb.JOB_RM,
-      HeadlessVerb.JOB_EXPORT -> mapOf("id" to "job-a")
-      HeadlessVerb.MODELS_DELETE -> mapOf("model" to "gguf-text://repo=LiquidAI/LFM2.5-230M-GGUF&path=LFM2.5-230M-Q4_0.gguf")
+      HeadlessVerb.JOB_EXPORT,
+      HeadlessVerb.JOB_RUN,
+      HeadlessVerb.JOB_SUBMIT -> mapOf("id" to "job-a")
+      HeadlessVerb.MODELS_DELETE,
+      HeadlessVerb.MODELS_PULL -> mapOf("model" to "gguf-text://repo=LiquidAI/LFM2.5-230M-GGUF&path=LFM2.5-230M-Q4_0.gguf")
       HeadlessVerb.MODELS_RM -> mapOf("name" to "LFM2.5-230M-Q4_0.gguf")
       HeadlessVerb.AUTH_IMPORT -> mapOf("bundle" to "eyJ2ZXJzaW9uIjoxfQ")
+      HeadlessVerb.AUTH_REGISTER -> mapOf("organization" to "Liquid AI", "contact_email" to "ops@liquid.ai", "client_details" to "Pixel 9")
+      HeadlessVerb.AUTH_SET_DEVICE -> mapOf("device_name" to "Pixel 10")
       else -> emptyMap()
     }
 
@@ -229,10 +241,11 @@ class HeadlessCommandTest {
     }
   }
 
-  /** The `-show` verbs' rule, applied to the deletes: naming nothing is a usage error, not a listing and not a mass delete. */
+  /** The `-show` verbs' rule, applied to targeted mutations: naming nothing is a usage error, not a listing and not a mass delete. */
   @Test
   fun aMutatingVerbWithoutItsTargetIsAUsageError() {
-    for (verb in HeadlessVerb.entries.filter { it.mutates }) {
+    val unparametrizedMutations = setOf(HeadlessVerb.AUTH_RESET, HeadlessVerb.SYNC, HeadlessVerb.BENCHMARKS_INIT_LOCAL)
+    for (verb in HeadlessVerb.entries.filter { it.mutates && it !in unparametrizedMutations }) {
       val message = usageError(mapOf("verb" to verb.spelling))
       assertTrue("$verb should refuse an invocation naming nothing, got: $message", message.contains(verb.spelling))
     }
@@ -271,6 +284,31 @@ class HeadlessCommandTest {
     // so asserting on it would pass even if the reason were dropped, which is the only part of this message the caller cannot guess.
     val reason = (ModelUri.parse("LFM2.5-230M") as ModelUri.Result.Error).failure.reason
     assertTrue("carries the grammar's reason '$reason', got: $message", message.contains(reason))
+  }
+
+  /** A scope the grammar does not know is a usage error naming the two it does, the same treatment an unknown verb gets. */
+  @Test
+  fun anUnknownRunScopeListsTheRealOnes() {
+    val message = usageError(mapOf("verb" to "job-run", "id" to "job-a", "scope" to "all"))
+
+    assertTrue("names the bad scope, got: $message", message.contains("all"))
+    assertTrue("lists the real ones, got: $message", message.contains("failed") && message.contains("cancelled"))
+  }
+
+  /** Both real scopes parse, and no scope is legal: it means resume. */
+  @Test
+  fun theTwoRunScopesParseAndTheScopeIsOptional() {
+    assertEquals("failed", mutate(mapOf("verb" to "job-run", "id" to "job-a", "scope" to "failed")).scope)
+    assertEquals("cancelled", mutate(mapOf("verb" to "job-run", "id" to "job-a", "scope" to "cancelled")).scope)
+    assertEquals(null, mutate(mapOf("verb" to "job-run", "id" to "job-a")).scope)
+  }
+
+  /** `scope=` belongs to `job-run` alone, so passing it elsewhere is the unknown-argument error rather than a silently ignored key. */
+  @Test
+  fun scopeIsRefusedOnAVerbThatDoesNotTakeIt() {
+    val message = usageError(mapOf("verb" to "job-rm", "id" to "job-a", "scope" to "failed"))
+
+    assertTrue("names the key, got: $message", message.contains("scope"))
   }
 
   @Test
@@ -452,7 +490,7 @@ class HeadlessCommandTest {
   /** The bundle reaches resolution as the caller wrote it, trimmed, so nothing here can mangle a token it does not understand. */
   @Test
   fun theBundleIsCarriedThroughVerbatim() {
-    assertEquals("eyJ2ZXJzaW9uIjoxfQ", inspectOrMutate(mapOf("verb" to "auth-import", "bundle" to "  eyJ2ZXJzaW9uIjoxfQ  ")).bundle)
+    assertEquals("eyJ2ZXJzaW9uIjoxfQ", inspectOrMutate(mapOf("verb" to "auth-import", "bundle" to "  eyJ2ZXJzaW9uIjoxfQ  ")).bundle?.value)
   }
 
   /** The identity verbs that only read take no arguments at all, so a `bundle=` aimed at one of them is a usage error. */
@@ -462,6 +500,130 @@ class HeadlessCommandTest {
       val message = usageError(mapOf("verb" to verb, "bundle" to "abc"))
       assertTrue("$verb should refuse bundle=, got: $message", message.contains(verb) && message.contains("no arguments"))
     }
+  }
+
+  /** `auth-register` requires `organization=`, `contact_email=` and `client_details=`, and accepts optional `server_url=`. */
+  @Test
+  fun authRegisterRequiresOrganizationAndContactEmail() {
+    assertTrue(usageError(mapOf("verb" to "auth-register")).contains("organization="))
+    assertTrue(usageError(mapOf("verb" to "auth-register", "organization" to "Liquid AI")).contains("contact_email="))
+    assertTrue(usageError(mapOf("verb" to "auth-register", "contact_email" to "ops@liquid.ai")).contains("organization="))
+    assertTrue(
+      usageError(mapOf("verb" to "auth-register", "organization" to "Liquid AI", "contact_email" to "ops@liquid.ai")).contains("client_details=")
+    )
+
+    val q =
+      mutate(
+        mapOf(
+          "verb" to "auth-register",
+          "organization" to "  Liquid AI  ",
+          "contact_email" to "  ops@liquid.ai  ",
+          "client_details" to "  Pixel 9  ",
+          "server_url" to "  https://pipette.liquid.ai  ",
+        )
+      )
+    assertEquals("Liquid AI", q.organization)
+    assertEquals("ops@liquid.ai", q.contactEmail)
+    assertEquals("Pixel 9", q.clientDetails)
+    assertEquals("https://pipette.liquid.ai", q.serverUrl)
+  }
+
+  /** Server URLs that parse to no host, or carry a query or credentials, are usage errors; scheme case does not matter. */
+  @Test
+  fun serverUrlFormsAreUsageErrors() {
+    fun registerWith(url: String) =
+      mapOf(
+        "verb" to "auth-register",
+        "organization" to "Liquid AI",
+        "contact_email" to "ops@liquid.ai",
+        "client_details" to "Pixel 9",
+        "server_url" to url,
+      )
+    assertTrue(usageError(registerWith("https://")).contains("host"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai?tenant=a")).contains("query"))
+    assertTrue(usageError(registerWith("https://user:pw@pipette.liquid.ai")).contains("userinfo"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai:0")).contains("port"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai:65536")).contains("port"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai:99999")).contains("port"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai:999999999999")).contains("port"))
+    assertTrue(usageError(registerWith("https://pipette.liquid.ai:")).contains("port"))
+
+    val q = mutate(registerWith("HTTPS://pipette.liquid.ai:8443"))
+    assertEquals("HTTPS://pipette.liquid.ai:8443", q.serverUrl)
+  }
+
+  /** Contact addresses no client could register with are usage errors, and a parsed preauth key never prints. */
+  @Test
+  fun contactEmailShapesAreUsageErrors() {
+    val base = mapOf("verb" to "auth-register", "organization" to "Liquid AI", "client_details" to "Pixel 9")
+    assertTrue(usageError(base + ("contact_email" to "ops.liquid.ai")).contains("contact_email"))
+    assertTrue(usageError(base + ("contact_email" to "ops@")).contains("contact_email"))
+    assertTrue(usageError(base + ("contact_email" to "ops@liquid.ai,")).contains("contact_email"))
+
+    val q = mutate(base + ("contact_email" to "ops@liquid.ai") + ("preauth_key" to "secret-sentinel"))
+    assertFalse(q.toString(), q.toString().contains("secret-sentinel"))
+  }
+
+  /** The CLI's size limits and letter rules: local part, labels, total bytes, and non-ASCII letters allowed. */
+  @Test
+  fun contactEmailLimitsAreUsageErrors() {
+    val base = mapOf("verb" to "auth-register", "organization" to "Liquid AI", "client_details" to "Pixel 9")
+    assertTrue(usageError(base + ("contact_email" to "${"a".repeat(65)}@liquid.ai")).contains("contact_email"))
+    assertTrue(usageError(base + ("contact_email" to "ops@${"a".repeat(64)}.ai")).contains("contact_email"))
+    assertTrue(usageError(base + ("contact_email" to "ops@${"a".repeat(250)}.ai")).contains("contact_email"))
+    assertEquals("öps@liquid.ai", mutate(base + ("contact_email" to "öps@liquid.ai")).contactEmail)
+    assertEquals("ops@münchen.example", mutate(base + ("contact_email" to "ops@münchen.example")).contactEmail)
+  }
+
+  /** `auth-set-device` requires at least one of `device_name=`, `device_form_factor=`, or `client_details=`. */
+  @Test
+  fun authSetDeviceRequiresAtLeastOneLabel() {
+    val message = usageError(mapOf("verb" to "auth-set-device"))
+    assertTrue("names options, got: $message", message.contains("device_name=") && message.contains("device_form_factor="))
+
+    val byName = mutate(mapOf("verb" to "auth-set-device", "device_name" to "  Pixel 10  "))
+    assertEquals("Pixel 10", byName.deviceName)
+    assertEquals(null, byName.deviceFormFactor)
+
+    // A blank device_name is the unset spelling, not a blank error.
+    assertTrue(mutate(mapOf("verb" to "auth-set-device", "device_name" to "\u0085")).unsetDeviceName)
+    // A separator-only name is not blank under the Rust trim: it parses through, so the label refusal can reject it as a control.
+    val separatorOnly = mutate(mapOf("verb" to "auth-set-device", "device_name" to "\u001C"))
+    assertEquals("\u001C", separatorOnly.deviceName)
+    assertFalse(separatorOnly.unsetDeviceName)
+
+    val unset = mutate(mapOf("verb" to "auth-set-device", "device_name" to "   "))
+    assertTrue(unset.unsetDeviceName)
+    assertEquals(null, unset.deviceName)
+
+    val byFormFactor = mutate(mapOf("verb" to "auth-set-device", "device_form_factor" to "  PHONE  "))
+    assertEquals(null, byFormFactor.deviceName)
+    assertEquals("phone", byFormFactor.deviceFormFactor)
+  }
+
+  /** `auth-reset` takes an optional `force=0|1` flag, and `benchmarks-init-local` takes no arguments. */
+  @Test
+  fun authResetAcceptsOptionalForceAndBenchmarksInitLocalTakesNoArgs() {
+    assertEquals(false, mutate(mapOf("verb" to "auth-reset")).force)
+    assertEquals(true, mutate(mapOf("verb" to "auth-reset", "force" to "1")).force)
+    assertEquals(HeadlessVerb.BENCHMARKS_INIT_LOCAL, mutate(mapOf("verb" to "benchmarks-init-local")).verb)
+    assertTrue(usageError(mapOf("verb" to "benchmarks-init-local", "force" to "1")).contains("no arguments"))
+  }
+
+  /** `sync` takes optional `id=` and `server_url=`. */
+  @Test
+  fun syncAcceptsOptionalIdAndServerUrl() {
+    assertEquals(HeadlessVerb.SYNC, mutate(mapOf("verb" to "sync")).verb)
+    val q = mutate(mapOf("verb" to "sync", "id" to "job-1", "server_url" to "https://pipette.liquid.ai"))
+    assertEquals("job-1", q.jobId)
+    assertEquals("https://pipette.liquid.ai", q.serverUrl)
+  }
+
+  /** `job-submit` requires `id=`. */
+  @Test
+  fun jobSubmitRequiresAnId() {
+    assertTrue(usageError(mapOf("verb" to "job-submit")).contains("id="))
+    assertEquals("job-a", mutate(mapOf("verb" to "job-submit", "id" to "job-a")).jobId)
   }
 
   /** The query behind a well-formed invocation, whichever side of the read/mutate line the verb falls on. */

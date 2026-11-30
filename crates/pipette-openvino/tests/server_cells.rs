@@ -77,6 +77,7 @@ fn request(dir: &std::path::Path, benchmark: BenchmarkDefinition) -> anyhow::Res
     );
     flags.device = Some(OpenvinoDevice::Cpu);
     Ok(RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(runtime),
         model: DeclaredBound::already_bound(Model::Openvino(Openvino {
             source: ModelSource::AbsoluteDir {

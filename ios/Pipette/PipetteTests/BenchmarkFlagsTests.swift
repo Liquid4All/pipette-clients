@@ -62,10 +62,10 @@ struct BenchmarkFlagsTests {
         }
     }
 
-    private static let timed = ["attempt_timeout_seconds", "readiness"]
+    private static let timed = ["attempt_timeout_seconds", "repetitions", "readiness"]
 
-    /// The crate's `CELLS` rows for the iOS runtimes: a timing cell takes the attempt limit
-    /// and the gate, a memory cell the limit alone, a corpus cell the gate alone.
+    /// The crate's `CELLS` rows for the iOS runtimes: a timing cell takes the attempt limit,
+    /// the rep count and the gate, a memory cell the limit alone, a corpus cell the gate alone.
     private static let cells: [(benchmark: String, runtime: String, model: String,
                                 accepted: [String])] = [
         ("prefill_throughput", "llamacpp_ios_pipette", "gguf_text", timed),
@@ -95,7 +95,7 @@ struct BenchmarkFlagsTests {
     private static var probes: [(field: String, value: Any)] {
         [
             ("http_timeout_seconds", 600), ("attempt_timeout_seconds", 600),
-            ("readiness", ["max_wait_secs": 120]),
+            ("repetitions", 3), ("readiness", ["max_wait_secs": 120]),
         ]
     }
 
@@ -161,14 +161,17 @@ struct BenchmarkFlagsTests {
         for cell in Self.cells {
             let gated = cell.accepted.contains("readiness")
             let limited = cell.accepted.contains("attempt_timeout_seconds")
+            let counted = cell.accepted.contains("repetitions")
             var fields: [String: Any] = [:]
             if gated { fields["readiness"] = ["max_wait_secs": 1800, "skip_thermal": true] }
             if limited { fields["attempt_timeout_seconds"] = 900 }
+            if counted { fields["repetitions"] = 7 }
             let flags = try parse(benchmark: cell.benchmark, runtime: cell.runtime,
                                   model: cell.model, fields)
             #expect(flags.readiness
                 == (gated ? ReadinessOverrides(maxWaitSecs: 1800, skipThermal: true) : nil))
             #expect(flags.attemptTimeout == (limited ? UInt64(900) : nil))
+            #expect(flags.repetitions == (counted ? PositiveCount(validated: 7) : nil))
 
             let wire = try JSONEncoder().encode(BenchmarkFlagRef(flags))
             let json = try #require(try JSONSerialization.jsonObject(with: wire) as? [String: Any])
@@ -198,6 +201,7 @@ struct BenchmarkFlagsTests {
                 switch probe.field {
                 case "readiness": #expect(parsed.readiness?.maxWaitSecs == 120)
                 case "attempt_timeout_seconds": #expect(parsed.attemptTimeout == 600)
+                case "repetitions": #expect(parsed.repetitions == PositiveCount(validated: 3))
                 default: Issue.record("\(probe.field) was accepted with no assertion")
                 }
             }
@@ -215,6 +219,13 @@ struct BenchmarkFlagsTests {
         ("vl_spec_decode", "llamacpp_ios_pipette", "gguf_vision", "attempt_timeout_seconds"),
         ("vl_spec_decode", "llamacpp_ios_pipette", "gguf_vision_speculative",
          "attempt_timeout_seconds"),
+        ("max_memory_usage", "llamacpp_ios_pipette", "gguf_text", "repetitions"),
+        ("max_memory_usage", "mlx_ios_pipette", "mlx", "repetitions"),
+        ("max_memory_usage", "onnx_genai_ios_pipette", "onnx_genai", "repetitions"),
+        ("vl_max_memory", "llamacpp_ios_pipette", "gguf_vision", "repetitions"),
+        ("asr_max_memory", "llamacpp_ios_pipette", "gguf_vision", "repetitions"),
+        ("vl_spec_decode", "llamacpp_ios_pipette", "gguf_vision", "repetitions"),
+        ("vl_spec_decode", "llamacpp_ios_pipette", "gguf_vision_speculative", "repetitions"),
     ])
     func aKnobTheVariantLacksIsRefusedByName(benchmark: String, runtime: String, model: String,
                                              knob: String) throws {
@@ -254,12 +265,21 @@ struct BenchmarkFlagsTests {
         }
     }
 
+    /// The crate's `PositiveCount`: a cell has to measure at least one rep.
+    @Test func zeroRepetitionsAreRefused() {
+        #expect(throws: PositiveCountError(value: 0)) {
+            try parse(benchmark: "decode_throughput", runtime: "llamacpp_ios_pipette",
+                      model: "gguf_text", ["repetitions": 0])
+        }
+    }
+
     /// `unset_knobs_omitted_from_wire`.
     @Test func unsetKnobsAreOmittedFromTheWire() throws {
         let wire = String(decoding: try JSONEncoder().encode(
             BenchmarkFlagRef(.decodeThroughputMlxIosPipetteMlx(readiness: nil))), as: UTF8.self)
         #expect(!wire.contains("readiness"))
         #expect(!wire.contains("attempt_timeout_seconds"))
+        #expect(!wire.contains("repetitions"))
     }
 
     /// `ReadinessOverrides` is `deny_unknown_fields` too, so a typo inside the block is

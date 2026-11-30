@@ -10,6 +10,7 @@ nonisolated extension MlxExecute {
         _ benchmark: DecodeThroughputBenchmark,
         model: ResolvedMlxModel,
         chunk: Int,
+        reps: Int,
         readinessGate: ReadinessGate,
         observer: MeasurementObserver
     ) async throws -> BenchmarkResultData {
@@ -22,7 +23,7 @@ nonisolated extension MlxExecute {
             let ids = MLXArray(prompt).reshaped(1, -1)
             return try await measuringCell(benchmark.benchmarkId, chunk: chunk) {
                 try await BenchmarkMeasurement.decode(
-                    benchmark, reps: BenchmarkMeasurement.reps, readinessGate: readinessGate,
+                    benchmark, reps: reps, readinessGate: readinessGate,
                     observer: observer, warmup: .once, ctx: lm
                 ) { lm in
                     let cache = try lm.newCache(parameters: nil)

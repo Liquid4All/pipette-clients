@@ -45,7 +45,7 @@ class JobController(
   fun startNewJob(
     models: List<ModelFile>,
     mmprojFiles: List<ModelFile>,
-    benchmarks: List<BenchmarkDefinition>,
+    benchmarks: List<CatalogBenchmark>,
     selectedMmprojPaths: Set<String>,
     nGpuLayers: Int,
     contextSize: Int,

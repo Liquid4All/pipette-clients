@@ -85,7 +85,7 @@ extension AFMRuntime {
             progress("model not available"); return
         }
         let cap = 100
-        let reps = BenchmarkMeasurement.reps
+        let reps = BenchmarkMeasurement.defaultReps
         let opts = AFMRuntime.greedyOptions(maxTokens: cap)
         let freePrompt = AFMRuntime.countingSeed
         let guidedPrompt = "List as many short common English words as you can, one per element."

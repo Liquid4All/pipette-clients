@@ -237,6 +237,7 @@ mod tests {
         flags.device = Some(device);
         edit(&mut flags)?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: Some(RuntimeFlags::try_from(flags)?),

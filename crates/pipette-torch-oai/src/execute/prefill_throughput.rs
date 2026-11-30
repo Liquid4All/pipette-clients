@@ -19,6 +19,7 @@ use crate::{completions, response, server::ServerState};
 
 pub(super) fn run(
     benchmark: &PrefillThroughputBenchmark,
+    reps: NonZeroUsize,
     http_timeout: Option<PositiveSeconds>,
     model: &str,
     state: &ServerState,
@@ -44,7 +45,7 @@ pub(super) fn run(
     let in_flight = batch_size.in_flight()?;
     let result_data = measurement::prefill(
         benchmark,
-        NonZeroUsize::try_from(measurement::REPS)?,
+        reps,
         readiness_gate,
         observer,
         MeasurementWarmup::Once,

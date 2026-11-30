@@ -28,6 +28,8 @@ class FakeBenchmarkEngine(
     val loadMode: LlamacppLoadMode? = null,
     val nGpuLayers: Int? = null,
     val contextSize: Int? = null,
+    /** The definition JSON the run was handed, verbatim: what the engine would parse. */
+    val benchmarkJson: String? = null,
   )
 
   val loads = mutableListOf<LoadCall>()
@@ -113,7 +115,7 @@ class FakeBenchmarkEngine(
     cooldown: BenchmarkCooldownCallback?,
     thermal: BenchmarkThermalCallback?,
   ): String {
-    runs += RunCall(fresh = false, modelPath = null, mmprojPath = mmprojPath, nUbatch = -1)
+    runs += RunCall(fresh = false, modelPath = null, mmprojPath = mmprojPath, nUbatch = -1, benchmarkJson = benchmarkJson)
     return drive(progress, cooldown)
   }
 
@@ -139,6 +141,7 @@ class FakeBenchmarkEngine(
         loadMode = loadMode,
         nGpuLayers = nGpuLayers,
         contextSize = contextSize,
+        benchmarkJson = benchmarkJson,
       )
     return drive(progress, cooldown)
   }

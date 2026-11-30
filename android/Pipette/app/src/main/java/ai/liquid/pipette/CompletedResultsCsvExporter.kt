@@ -1,5 +1,12 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.DecodeThroughputBenchmark
+import ai.liquid.pipette.plantypes.EndToEndLatencyBenchmark
+import ai.liquid.pipette.plantypes.MaxMemoryUsageBenchmark
+import ai.liquid.pipette.plantypes.PrefillThroughputBenchmark
+import ai.liquid.pipette.plantypes.VlThroughputBenchmark
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -64,7 +71,7 @@ object CompletedResultsCsvExporter {
       csvCells(manifest).map { cell ->
         val payload = payloadsByCellId[cell.cellId]
         val metric = metricsByCellId[cell.cellId]
-        val benchmarkType = benchmarkType(cell)
+        val benchmarkType = benchmarkType(cell, payload)
         listOf(
           manifest.jobId,
           manifest.displayTitle,
@@ -115,18 +122,18 @@ object CompletedResultsCsvExporter {
 
   fun metric(cell: JobCell, payload: JSONObject?): CompletedRunMetric? {
     if (payload == null) return null
-    val type = benchmarkType(cell)
+    val type = benchmarkType(cell, payload)
     val params = benchmarkParams(cell)
     return when (type) {
       "prefill_throughput" -> {
         val ms = payload.doubleOrNull("prefill_time_ms")?.takeIf { it > 0 } ?: return null
-        val tokens = params.uint("parameter_prefill_tokens")
+        val tokens = params.prefillTokens
         val throughput = tokens / (ms / 1000.0)
         CompletedRunMetric("Prefill throughput", "tok/s", formatNumber(throughput), throughput, true)
       }
       "decode_throughput" -> {
         val ms = payload.doubleOrNull("decode_time_ms")?.takeIf { it > 0 } ?: return null
-        val tokens = params.uint("parameter_decode_tokens")
+        val tokens = params.decodeTokens
         val throughput = tokens / (ms / 1000.0)
         CompletedRunMetric("Decode throughput", "tok/s", formatNumber(throughput), throughput, true)
       }
@@ -142,8 +149,8 @@ object CompletedResultsCsvExporter {
         val promptMs = payload.doubleOrNull("prompt_ms") ?: return null
         val predictedMs = payload.doubleOrNull("predicted_ms") ?: return null
         if (promptMs + predictedMs <= 0) return null
-        val promptTokens = payload.doubleOrNull("prompt_tokens") ?: params.uint("parameter_text_tokens")
-        val decodeTokens = params.uint("parameter_decode_tokens")
+        val promptTokens = payload.doubleOrNull("prompt_tokens") ?: params.textTokens
+        val decodeTokens = params.decodeTokens
         val throughput = (promptTokens + decodeTokens) / ((promptMs + predictedMs) / 1000.0)
         CompletedRunMetric("VL throughput", "tok/s", formatNumber(throughput), throughput, true)
       }
@@ -207,31 +214,77 @@ object CompletedResultsCsvExporter {
 
   fun parameterSummary(benchmarkId: String): String? {
     val item = BenchmarkCatalog.resolve(benchmarkId) ?: return null
-    val params = item.rawJson
+    val params = BenchmarkParamCounts(item.definition)
     return when (item.benchmarkType) {
       "prefill_throughput",
       "max_memory_usage" -> {
-        val prefill = params.uint("parameter_prefill_tokens")
+        val prefill = params.prefillTokens
         if (prefill > 0) csvNumber(prefill) else null
       }
       "decode_throughput",
       "end_to_end_latency" -> {
-        val prefill = params.uint("parameter_prefill_tokens")
-        val decode = params.uint("parameter_decode_tokens")
+        val prefill = params.prefillTokens
+        val decode = params.decodeTokens
         if (prefill > 0 && decode > 0) "${csvNumber(prefill)}-${csvNumber(decode)}" else null
       }
       "vl_throughput" -> {
-        val width = params.uint("parameter_image_width")
-        val height = params.uint("parameter_image_height")
+        val width = params.imageWidth
+        val height = params.imageHeight
         if (width > 0 && height > 0) "${csvNumber(width)}x${csvNumber(height)}" else null
       }
       else -> null
     }
   }
 
-  fun benchmarkType(cell: JobCell): String = cell.benchmarkType ?: BenchmarkCatalog.resolve(cell.benchmarkId)?.benchmarkType ?: cell.benchmarkId
+  fun benchmarkType(cell: JobCell, payload: JSONObject? = null): String =
+    payloadString(payload, "benchmark_type").takeIf { it.isNotBlank() }
+      ?: cell.benchmarkType
+      ?: BenchmarkCatalog.resolve(cell.benchmarkId)?.benchmarkType
+      ?: BenchmarkType.fromId(cell.benchmarkId)?.wire
+      ?: cell.benchmarkId
 
-  private fun benchmarkParams(cell: JobCell): JSONObject = BenchmarkCatalog.resolve(cell.benchmarkId)?.rawJson ?: JSONObject()
+  private fun benchmarkParams(cell: JobCell): BenchmarkParamCounts = BenchmarkParamCounts(BenchmarkCatalog.resolve(cell.benchmarkId)?.definition)
+
+  /**
+   * The token and image counts the metrics and summaries read, from the typed definition. A count the definition's kind does not carry (or no
+   * definition at all, for an id the catalog cannot resolve) reads as zero, which the callers already treat as "nothing to show".
+   */
+  private class BenchmarkParamCounts(definition: BenchmarkDefinition?) {
+    val prefillTokens: Double =
+      when (definition) {
+        is PrefillThroughputBenchmark -> definition.parameterPrefillTokens.value
+        is DecodeThroughputBenchmark -> definition.parameterPrefillTokens.value
+        is EndToEndLatencyBenchmark -> definition.parameterPrefillTokens.value
+        is MaxMemoryUsageBenchmark -> definition.parameterPrefillTokens.value
+        else -> 0
+      }.toDouble()
+
+    val decodeTokens: Double =
+      when (definition) {
+        is DecodeThroughputBenchmark -> definition.parameterDecodeTokens.value
+        is EndToEndLatencyBenchmark -> definition.parameterDecodeTokens.value
+        is VlThroughputBenchmark -> definition.parameterDecodeTokens.value
+        else -> 0
+      }.toDouble()
+
+    val textTokens: Double =
+      when (definition) {
+        is VlThroughputBenchmark -> definition.parameterTextTokens.value
+        else -> 0
+      }.toDouble()
+
+    val imageWidth: Double =
+      when (definition) {
+        is VlThroughputBenchmark -> definition.parameterImageWidth.value
+        else -> 0
+      }.toDouble()
+
+    val imageHeight: Double =
+      when (definition) {
+        is VlThroughputBenchmark -> definition.parameterImageHeight.value
+        else -> 0
+      }.toDouble()
+  }
 
   private fun csvCells(manifest: JobManifest): List<JobCell> {
     val columns = orderedUnique(manifest.cells.map { it.benchmarkId })
@@ -309,15 +362,6 @@ object CompletedResultsCsvExporter {
       is Number -> value.toDouble()
       is String -> value.toDoubleOrNull()
       else -> null
-    }
-  }
-
-  private fun JSONObject.uint(key: String): Double {
-    if (!has(key) || isNull(key)) return 0.0
-    return when (val value = opt(key)) {
-      is Number -> value.toDouble().coerceAtLeast(0.0)
-      is String -> value.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-      else -> 0.0
     }
   }
 }

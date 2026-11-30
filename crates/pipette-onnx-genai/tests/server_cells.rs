@@ -51,6 +51,7 @@ fn request(dir: &std::path::Path, benchmark: BenchmarkDefinition) -> anyhow::Res
         "source": {"type": "absolute_preinstalled", "dir": venv}
     }))?;
     Ok(RunRequest {
+        reps: pipette_plan_types::DEFAULT_REPS,
         runtime: DeclaredBound::already_bound(runtime),
         model: DeclaredBound::already_bound(Model::OnnxGenai(OnnxGenai {
             source: ModelSource::AbsoluteDir {

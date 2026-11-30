@@ -36,6 +36,7 @@ use crate::server::{self, LoggingMarker, ServerCommandBuilder};
 )]
 pub fn run(
     benchmark: &AsrThroughputBenchmark,
+    reps: NonZeroUsize,
     runtime_flags: AsrThroughputLlamacppCliStockToolsGgufVision,
     benchmark_flags: &BenchmarkFlagRef,
     program: &ResolvedLlamaServer,
@@ -144,7 +145,7 @@ pub fn run(
         // entry can require the same token counts from each.
         measurement::asr_throughput(
             benchmark,
-            NonZeroUsize::try_from(measurement::REPS)?,
+            reps,
             readiness_gate,
             observer,
             MeasurementWarmup::Once,

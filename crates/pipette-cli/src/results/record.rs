@@ -288,6 +288,7 @@ mod tests {
             benchmark_flags: Some(
                 BenchmarkFlags::PrefillThroughputLlamacppCliStockToolsGgufText {
                     attempt_timeout_seconds: None,
+                    repetitions: None,
                     readiness: Some(ReadinessOverrides {
                         max_wait_secs: Some(300),
                         skip_thermal: Some(false),
@@ -327,6 +328,7 @@ mod tests {
             "flavor": "macos-arm64"
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: None,
@@ -350,6 +352,7 @@ mod tests {
             "flavor": "nvidia_gpu"
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: None,
@@ -773,6 +776,7 @@ mod tests {
         let (payload, _) = build_submission_payload_from_run(
             &outcome(),
             &RunRequest {
+                reps: pipette_plan_types::DEFAULT_REPS,
                 runtime: DeclaredBound::already_bound(spec.runtime),
                 model: DeclaredBound::already_bound(spec.model),
                 runtime_flags: None,

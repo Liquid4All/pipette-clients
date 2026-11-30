@@ -34,13 +34,13 @@ class JobRunnerProvisioningTest {
     val weightsAsked = mutableListOf<Model>()
     val mmprojAsked = mutableListOf<Model>()
 
-    override fun ensureWeights(ref: Model, onStatus: (String) -> Unit): Result<String> {
+    override fun ensureWeights(ref: Model, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String> {
       weightsAsked += ref
       onStatus("Downloading")
       return weights
     }
 
-    override fun ensureMmproj(ref: Model, onStatus: (String) -> Unit): Result<String>? {
+    override fun ensureMmproj(ref: Model, onStatus: (String) -> Unit, isCancelled: () -> Boolean): Result<String>? {
       mmprojAsked += ref
       return mmproj
     }
@@ -112,15 +112,15 @@ class JobRunnerProvisioningTest {
 
   @Test
   fun `a malformed pin stays blocked after its job is saved and retried`() {
-    val pinnedPath = "/data/models/${ref.repo}@abc123/${ref.model.filename}"
-    val invalidRef = ref.toJson().put("revision", "refs/pr/3")
-    val cellJson = cell(ref).copy(modelPath = pinnedPath).toJson().put("modelRef", invalidRef)
-    val manifest = manifestWith(JobCell.fromJson(cellJson))
-
     val unpinned = File(temp.root, missing)
     unpinned.parentFile?.mkdirs()
     unpinned.writeText("unpinned weights")
-    assertEquals(unpinned.absolutePath, LocalStorage.resolveModelPath(pinnedPath, temp.root))
+    // A bare filename resolves to the lone unpinned copy on disk, proving `hasMalformedModelRef` blocks before `resolveModelPath` is ever consulted.
+    assertEquals(unpinned.absolutePath, LocalStorage.resolveModelPath(unpinned.name, temp.root))
+
+    val invalidRef = ref.toJson().put("revision", "refs/pr/3")
+    val cellJson = cell(ref).copy(modelPath = unpinned.name).toJson().put("modelRef", invalidRef)
+    val manifest = manifestWith(JobCell.fromJson(cellJson))
 
     val persisted = FakeJobStore()
     var pathLookups = 0

@@ -131,6 +131,7 @@ pub fn run(
         {
             prefill_throughput::run(
                 benchmark,
+                req.reps,
                 req.runtime_flags_ref()?.try_into()?,
                 runtimes::flavor(&req.runtime.bound)?,
                 &ResolvedLlamaBench::try_from(&req.runtime.bound)?,
@@ -142,6 +143,7 @@ pub fn run(
         }
         BenchmarkDefinition::PrefillThroughput(benchmark) => prefill_throughput::run_batched(
             benchmark,
+            req.reps,
             req.runtime_flags_ref()?.try_into()?,
             &ResolvedLlamaBatchedBench::try_from(&req.runtime.bound)?,
             &ResolvedGgufTextModel::try_from(&req.model.bound)?,
@@ -154,6 +156,7 @@ pub fn run(
         {
             decode_throughput::run(
                 benchmark,
+                req.reps,
                 req.runtime_flags_ref()?.try_into()?,
                 runtimes::flavor(&req.runtime.bound)?,
                 &ResolvedLlamaBench::try_from(&req.runtime.bound)?,
@@ -165,6 +168,7 @@ pub fn run(
         }
         BenchmarkDefinition::DecodeThroughput(benchmark) => decode_throughput::run_batched(
             benchmark,
+            req.reps,
             req.runtime_flags_ref()?.try_into()?,
             &ResolvedLlamaBatchedBench::try_from(&req.runtime.bound)?,
             &ResolvedGgufTextModel::try_from(&req.model.bound)?,
@@ -174,6 +178,7 @@ pub fn run(
         ),
         BenchmarkDefinition::EndToEndLatency(benchmark) => end_to_end_latency::run(
             benchmark,
+            req.reps,
             req.runtime_flags_ref()?.try_into()?,
             &req.benchmark_flags_ref()?,
             &ResolvedLlamaServer::try_from(&req.runtime.bound)?,
@@ -242,6 +247,7 @@ pub fn run(
         ),
         BenchmarkDefinition::VlThroughput(benchmark) => vl_throughput::run(
             benchmark,
+            req.reps,
             req.runtime_flags_ref()?.try_into()?,
             &req.benchmark_flags_ref()?,
             &ResolvedLlamaServer::try_from(&req.runtime.bound)?,
@@ -252,6 +258,7 @@ pub fn run(
         ),
         BenchmarkDefinition::AsrThroughput(benchmark) => asr_throughput::run(
             benchmark,
+            req.reps,
             req.runtime_flags_ref()?.try_into()?,
             &req.benchmark_flags_ref()?,
             &ResolvedLlamaServer::try_from(&req.runtime.bound)?,
@@ -393,6 +400,7 @@ mod tests {
             "path": root.join("m.gguf"),
         }))?;
         Ok(RunRequest {
+            reps: pipette_plan_types::DEFAULT_REPS,
             runtime: DeclaredBound::already_bound(runtime),
             model: DeclaredBound::already_bound(model),
             runtime_flags: None,

@@ -25,18 +25,26 @@ class ProfileRefreshService(private val context: Context, private val storage: L
   fun refresh(): ManagementClient.ClientProfile? {
     val registration = storage.loadRegistration() ?: return null
     val capabilities = Capabilities.current()
-    val profile = managementClient.updateMe(registration.serverUrl, registration.clientId, profileUpdateBody(context, capabilities))
+    // Auxiliary here, as in the payload path: an unreadable label file must not abort every launch refresh.
+    val labels = runCatchingNonError { storage.loadDeviceLabels() }.getOrDefault(DeviceLabels())
+    val profile = managementClient.updateMe(registration.serverUrl, registration.clientId, profileUpdateBody(context, capabilities, labels))
     Log.i(
       TAG,
       "device profile refreshed: status=${profile.status} reindexPending=${profile.reindexPending} capabilities=$capabilities " +
         "cpuArch=${DeviceInfo.cpuArch ?: "unset"} osFamily=${DeviceInfo.OS_FAMILY}",
     )
-    storeStatus(profile.status)
+    storeStatus(
+      status = profile.status,
+      organization = profile.organization,
+      contactEmail = profile.contactEmail,
+      expectedClientId = registration.clientId,
+    )
     return profile
   }
 
   /**
-   * Record the server's verdict on this client, so the Settings screen can show it.
+   * Record the server's verdict on this client, so the Settings screen can show it, and backfill blank `organization` / `contactEmail` fields left by
+   * a flat v1 `auth-import` bundle so [ModelShortList.Owner] reflects the server's record.
    *
    * `registration.status` otherwise holds what the server said at registration and nothing else. A client that registers without a pre-auth key
    * starts `pending`, so the row an operator reads after they approve the device server-side would keep saying `pending` for the life of the install.
@@ -46,16 +54,24 @@ class ProfileRefreshService(private val context: Context, private val storage: L
    * registration inside that window. Writing back the stale copy would undo the restore and leave the device signing as one client and reporting as
    * another.
    *
-   * Skipped when the status is unchanged, which is every launch after the first, so an ordinary start does not rewrite `registration.json`. A blank
-   * status is skipped too: the field is required in the response, so a blank one is a server this client does not understand, and the recorded
-   * verdict is worth more than an empty row.
+   * Skipped when nothing changed, which is every launch after the first, so an ordinary start does not rewrite `registration.json`. A blank status is
+   * skipped too: the field is required in the response, so a blank one is a server this client does not understand, and the recorded verdict is worth
+   * more than an empty row.
    */
   @VisibleForTesting
-  internal fun storeStatus(status: String) {
-    val current = storage.loadRegistration()
-    if (status.isBlank() || current == null || current.status == status) return
-    Log.i(TAG, "client status changed: ${current.status.ifBlank { "unset" }} -> $status clientId=${current.clientId}")
-    storage.saveRegistration(current.copy(status = status))
+  internal fun storeStatus(status: String, organization: String? = null, contactEmail: String? = null, expectedClientId: String? = null) {
+    synchronized(IdentityWriteLock) {
+      val current = storage.loadRegistration()?.takeIf { expectedClientId == null || it.clientId == expectedClientId } ?: return
+      val nextStatus = status.takeIf { it.isNotBlank() } ?: current.status
+      val nextOrg = current.organization.ifBlank { organization?.trim().orEmpty() }
+      val nextEmail = current.contactEmail.ifBlank { contactEmail?.trim().orEmpty() }
+      val updated = current.copy(status = nextStatus, organization = nextOrg, contactEmail = nextEmail)
+      if (updated == current) return
+      if (updated.status != current.status) {
+        Log.i(TAG, "client status changed: ${current.status.ifBlank { "unset" }} -> ${updated.status} clientId=${current.clientId}")
+      }
+      storage.saveRegistration(updated)
+    }
   }
 
   internal companion object {
@@ -75,10 +91,10 @@ class ProfileRefreshService(private val context: Context, private val storage: L
      *
      * `device_os_name` is always paired with `device_os_version` because a version without a name is likewise a `400`.
      */
-    internal fun profileUpdateBody(context: Context, capabilities: List<String>): JSONObject =
+    internal fun profileUpdateBody(context: Context, capabilities: List<String>, labels: DeviceLabels = DeviceLabels()): JSONObject =
       JSONObject()
-        .put("device_name", DeviceInfo.modelName())
-        .put("device_form_factor", DeviceInfo.formFactor(context))
+        .put("device_name", labels.deviceName ?: DeviceInfo.modelName())
+        .put("device_form_factor", labels.deviceFormFactor?.name?.lowercase() ?: DeviceInfo.formFactor(context))
         .put("device_os_name", DeviceInfo.OS_NAME)
         .put("device_os_version", DeviceInfo.osVersion())
         // `putOpt` skips a null, so an unknown ABI is absent rather than null.

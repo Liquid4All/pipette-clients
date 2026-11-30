@@ -1,8 +1,11 @@
 package ai.liquid.pipette.headless
 
+import ai.liquid.pipette.BundleToken
 import ai.liquid.pipette.Model
 import ai.liquid.pipette.ModelUri
+import ai.liquid.pipette.PreauthKey
 import ai.liquid.pipette.RunReadiness
+import ai.liquid.pipette.serverUrlRefusal
 
 /**
  * Parsing and validation for the headless run surface's arguments, kept free of Android types so the whole grammar is unit-testable without an
@@ -144,7 +147,7 @@ object HeadlessCommand {
      * Carried as the raw token rather than a decoded `IdentityBundle`, because decoding is a refusal this parser has no vocabulary for: what is wrong
      * with a bundle is `IdentityBundle.Failure`'s to say, and `HeadlessMutate` is where that refusal is worded.
      */
-    val bundle: String? = null,
+    val bundle: BundleToken? = null,
     /**
      * `auth-import force=`: proceed over a signing key the device already holds.
      *
@@ -152,6 +155,28 @@ object HeadlessCommand {
      * submitted under the key being replaced.
      */
     val force: Boolean = false,
+    /**
+     * `job-run scope=`: which terminal cells to re-run.
+     *
+     * Validated by the parser, so this is `failed`, `cancelled`, or null for the default. Resolution never sees a value it has no arm for.
+     */
+    val scope: String? = null,
+    /** `auth-register organization=`: organization name sent to `/clients/register`. */
+    val organization: String? = null,
+    /** `auth-register contact_email=`: contact email sent to `/clients/register`. */
+    val contactEmail: String? = null,
+    /** `auth-register client_details=` and `auth-set-device client_details=`: server-side client details string. */
+    val clientDetails: String? = null,
+    /** `auth-register server_url=` and `sync server_url=`: management server base URL override. */
+    val serverUrl: String? = null,
+    /** `auth-register preauth_key=`: optional pre-authentication token for auto-approval. */
+    val preauthKey: PreauthKey? = null,
+    /** `auth-set-device device_name=`: local device name override. */
+    val deviceName: String? = null,
+    /** `auth-set-device device_name=` (blank): unset the stored name, as the CLI maps a blank supplied name to unset. Distinct from absent. */
+    val unsetDeviceName: Boolean = false,
+    /** `auth-set-device device_form_factor=`: local device form factor override (`phone`, `tablet`, `laptop`, `desktop`, `server`, `embedded`). */
+    val deviceFormFactor: String? = null,
   )
 
   sealed interface Parsed {
@@ -193,6 +218,43 @@ object HeadlessCommand {
    * come of one. See [CTX_REFUSAL].
    */
   const val MANIFEST_CONTEXT_SIZE = 4096
+
+  /**
+   * The mgmt `ContactEmail` rule the CLI applies at parse, ported from its rstest oracle: one at sign, an RFC atext local part without slash, quotes
+   * or leading, trailing or double dots, a dotted domain whose labels allow underscore and non-ASCII letters, no whitespace, at most 254 UTF-8 bytes.
+   */
+  private const val MAX_EMAIL_BYTES = 254
+  private const val MAX_LOCAL_BYTES = 64
+  private const val MAX_LABEL_BYTES = 63
+
+  private fun isContactEmail(value: String): Boolean =
+    value.toByteArray(Charsets.UTF_8).size <= MAX_EMAIL_BYTES &&
+      value.none { it.isWhitespace() } &&
+      value.indexOf('@').let { at ->
+        at >= 0 && at == value.lastIndexOf('@') && isEmailLocal(value.substring(0, at)) && isEmailDomain(value.substring(at + 1))
+      }
+
+  private fun isEmailLocal(local: String): Boolean {
+    val atextSymbols = "!#$%&'*+-=?^_`{|}~"
+    return local.isNotEmpty() &&
+      local.toByteArray(Charsets.UTF_8).size <= MAX_LOCAL_BYTES &&
+      !local.startsWith(".") &&
+      !local.endsWith(".") &&
+      !local.contains("..") &&
+      local.all { it.isLetterOrDigit() || it == '.' || it in atextSymbols }
+  }
+
+  private fun isEmailDomain(domain: String): Boolean =
+    domain.split(".").let { labels ->
+      labels.size >= 2 &&
+        labels.all { label ->
+          label.isNotEmpty() &&
+            label.toByteArray(Charsets.UTF_8).size <= MAX_LABEL_BYTES &&
+            label.first().isLetterOrDigit() &&
+            label.last().isLetterOrDigit() &&
+            label.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+        }
+    }
 
   @Suppress("ReturnCount") // the verb refusal, the key-set refusal, and the two well-formed shapes; each is already its own answer
   fun parse(args: Map<String, String>): Parsed {
@@ -254,9 +316,22 @@ object HeadlessCommand {
       HeadlessVerb.JOB_EXPORT to "id",
       HeadlessVerb.MODELS_DELETE to "model",
       HeadlessVerb.AUTH_IMPORT to "bundle",
+      HeadlessVerb.MODELS_PULL to "model",
+      HeadlessVerb.JOB_RUN to "id",
+      HeadlessVerb.JOB_SUBMIT to "id",
     )
 
-  @Suppress("ReturnCount") // the reader's complaint, the two required-argument checks, and the well-formed query
+  /**
+   * What `job-run scope=` accepts, which is iOS's `RunScope` and nothing more.
+   *
+   * Checked here rather than at resolution so an unrecognized scope is a *usage* error listing the real ones, which is the treatment an unknown verb
+   * already gets. There is deliberately no "all": re-running a completed cell is what `run` is for.
+   */
+  private val RUN_SCOPES = HeadlessMutate.RunScope.entries.map { it.spelling }
+
+  private val DEVICE_FORM_FACTORS = ai.liquid.pipette.plantypes.DeviceFormFactor.entries.map { it.name.lowercase() }
+
+  @Suppress("ReturnCount", "CyclomaticComplexMethod") // the reader's complaint, the required-argument checks, and the well-formed query
   private fun query(args: Map<String, String>, verb: HeadlessVerb): Parsed {
     val reader = Reader(args)
     val type = reader.text("type")
@@ -270,8 +345,24 @@ object HeadlessCommand {
     // bundle that fails to decode. `force` is strictly `0`/`1`, as every flag on this surface is.
     val bundle = reader.text("bundle")
     val force = reader.flag("force", default = false)
+    val scope = reader.text("scope")
+    val organization = reader.text("organization")
+    val contactEmail = reader.text("contact_email")
+    val clientDetails = reader.text("client_details")
+    val serverUrl = reader.text("server_url")
+    val preauthKey = reader.text("preauth_key")
+    // device_name is read with the Rust trim, not the reader's: Kotlin trim strips the U+001C to U+001F separators the label refusal must
+    // see and keeps, and misses U+0085, which the unset spelling turns on. A value blank under that trim on auth-set-device is the unset
+    // spelling; blank anywhere else is the reader's usual blank error, spelled here because the reader never sees this key.
+    val deviceNameTrimmed = args["device_name"]?.let { ai.liquid.pipette.plantypes.rustTrim(it) }
+    val unsetDeviceName = verb == HeadlessVerb.AUTH_SET_DEVICE && args["device_name"] != null && deviceNameTrimmed.isNullOrEmpty()
+    val deviceName = if (unsetDeviceName) null else deviceNameTrimmed
+    val deviceFormFactor = reader.text("device_form_factor")?.lowercase()
     reader.firstError?.let {
       return Parsed.UsageError(it)
+    }
+    if (args["device_name"] != null && deviceNameTrimmed.isNullOrEmpty() && !unsetDeviceName) {
+      return Parsed.UsageError("device_name must not be blank")
     }
     // The placeholder is per key, not a blanket `<id>`. `model=` takes a coordinate URI and `bundle=` a base64url token, and both are values a caller
     // told they need `<id>` could not write.
@@ -283,6 +374,26 @@ object HeadlessCommand {
     // an ambiguous delete is to do nothing.
     if (verb == HeadlessVerb.MODELS_RM && name == null && repo == null) {
       return Parsed.UsageError("models-rm needs name=<file> or repo=<org/repo>, or both; it will not delete every model")
+    }
+    if (verb == HeadlessVerb.AUTH_REGISTER && listOf(organization, contactEmail, clientDetails).any { it == null }) {
+      return Parsed.UsageError("auth-register needs organization=<name>, contact_email=<email> and client_details=<details>")
+    }
+    if (verb == HeadlessVerb.AUTH_REGISTER && contactEmail != null && !isContactEmail(contactEmail)) {
+      return Parsed.UsageError("contact_email must be an email address")
+    }
+    if (verb == HeadlessVerb.AUTH_SET_DEVICE && listOfNotNull(deviceName, deviceFormFactor, clientDetails).isEmpty() && !unsetDeviceName) {
+      return Parsed.UsageError("auth-set-device needs device_name=<name>, device_form_factor=<form-factor>, or client_details=<details>")
+    }
+    if (deviceFormFactor != null && deviceFormFactor !in DEVICE_FORM_FACTORS) {
+      return Parsed.UsageError("unknown device_form_factor '$deviceFormFactor'; ${verb.spelling} takes ${DEVICE_FORM_FACTORS.joinToString(",")}")
+    }
+    if (serverUrl != null) {
+      serverUrlRefusal(serverUrl)?.let {
+        return Parsed.UsageError(it)
+      }
+    }
+    if (scope != null && scope !in RUN_SCOPES) {
+      return Parsed.UsageError("unknown scope '$scope'; ${HeadlessVerb.JOB_RUN.spelling} takes ${RUN_SCOPES.joinToString(" or ")}")
     }
     val query =
       Query(
@@ -297,8 +408,17 @@ object HeadlessCommand {
         modelSpelling = args["model"]?.trim(),
         name = name,
         repo = repo,
-        bundle = bundle,
+        bundle = bundle?.let { BundleToken(it) },
         force = force,
+        scope = scope,
+        organization = organization,
+        contactEmail = contactEmail,
+        clientDetails = clientDetails,
+        serverUrl = serverUrl,
+        preauthKey = preauthKey?.let { PreauthKey(it) },
+        deviceName = deviceName,
+        unsetDeviceName = unsetDeviceName,
+        deviceFormFactor = deviceFormFactor,
       )
     return if (verb.mutates) Parsed.Mutate(query) else Parsed.Inspect(query)
   }

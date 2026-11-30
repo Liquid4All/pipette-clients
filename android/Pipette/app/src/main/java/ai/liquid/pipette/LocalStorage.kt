@@ -1,22 +1,29 @@
 package ai.liquid.pipette
 
+import ai.liquid.pipette.plantypes.BenchmarkDefinition
+import ai.liquid.pipette.plantypes.BenchmarkParams
+import ai.liquid.pipette.plantypes.BenchmarkType
+import ai.liquid.pipette.plantypes.DeviceInfo as PlanDeviceInfo
+import ai.liquid.pipette.plantypes.PlanJson
 import android.content.Context
 import android.net.Uri
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
 class LocalStorage(private val context: Context) : JobStore {
   private val root: File = File(context.filesDir, "Pipette").apply { mkdirs() }
   private val metadataDir: File = File(root, "metadata").apply { mkdirs() }
   val jobsDir: File = File(root, "jobs").apply { mkdirs() }
-  /** Home for the server-synced benchmark catalog (`index.json`, `detail/`, `sync.json`). See [FileBenchmarkStore]. */
+  /** Home for the server-synced benchmark catalog (`state/index.json`, `state/sync.json`, `detail/`). See [FileBenchmarkStore]. */
   val benchmarksDir: File = File(root, "benchmarks").apply { mkdirs() }
   private val legacyModelsDir: File = File(root, "models")
   val modelsDir: File = File(context.getExternalFilesDir(null) ?: root, "models").apply { mkdirs() }
   private val modelStore = ModelStore(modelsDir)
 
   private val registrationFile: File = File(metadataDir, "registration.json")
+  private val deviceLabelsFile: File = File(metadataDir, "device_labels.json")
 
   /** The last catalog short list and the registration that fetched it. See [ModelShortList]. */
   val modelListCacheFile: File = File(root, "catalog/short-list.json")
@@ -40,6 +47,23 @@ class LocalStorage(private val context: Context) : JobStore {
   fun deleteRegistration() {
     registrationFile.delete()
     ModelShortList.clear(modelListCacheFile)
+  }
+
+  fun loadDeviceLabels(): DeviceLabels {
+    val json = readJson(deviceLabelsFile)
+    if (json == null && deviceLabelsFile.exists()) {
+      // A present but unreadable label file must not read as empty: merge writers would rewrite it holding only the field they named.
+      error("the stored device labels cannot be read")
+    }
+    return json?.let { DeviceLabels.fromJson(it) } ?: DeviceLabels()
+  }
+
+  fun saveDeviceLabels(labels: DeviceLabels) {
+    writeJson(deviceLabelsFile, labels.toJson())
+  }
+
+  fun deleteDeviceLabels() {
+    deviceLabelsFile.delete()
   }
 
   fun recoverInterruptedJobs() {
@@ -83,6 +107,10 @@ class LocalStorage(private val context: Context) : JobStore {
    */
   fun unsubmittedResultCount(manifest: JobManifest): Int = manifest.cells.count { isUnsubmitted(manifest.jobId, it) }
 
+  /** [unsubmittedResultCount] without locally seeded cells, which are never uploaded and so never block anything on their account. */
+  fun unsubmittedResultCount(manifest: JobManifest, excludingBenchmarkIds: Set<String>): Int =
+    manifest.cells.count { it.benchmarkId !in excludingBenchmarkIds && isUnsubmitted(manifest.jobId, it) }
+
   /**
    * Whether this one cell's result is on disk and has never been acked. The single spelling of the three clauses, shared with
    * [unsubmittedResultCount] and with the per-cell "Submit" affordances, which add their own registration check on top. The iOS twin is
@@ -104,6 +132,10 @@ class LocalStorage(private val context: Context) : JobStore {
    * [manifests] is for a caller that has already paid for the walk and would otherwise repeat it, which is the only reason it is a parameter.
    */
   fun unsubmittedResultCountOnDevice(manifests: List<JobManifest> = loadAllJobManifests()): Int = manifests.sumOf { unsubmittedResultCount(it) }
+
+  /** Device-wide total without locally seeded cells, for the reset decision that sync can never drain. */
+  fun unsubmittedResultCountOnDevice(manifests: List<JobManifest>, excludingBenchmarkIds: Set<String>): Int =
+    manifests.sumOf { unsubmittedResultCount(it, excludingBenchmarkIds) }
 
   fun jobDir(jobId: String): File = File(jobsDir, jobId)
 
@@ -143,7 +175,13 @@ class LocalStorage(private val context: Context) : JobStore {
 
   override fun resolveModelPath(storedPath: String?): String? {
     if (storedPath == null) return null
-    if (File(storedPath).exists()) return storedPath
+    // A 0-byte file is a truncated write, not a present model: absent here is what routes the caller to provisioning, which refetches it.
+    val stored = File(storedPath)
+    if (stored.isFile && stored.length() > 0L) {
+      val rootCanonical = modelsDir.canonicalPath
+      val path = stored.canonicalPath
+      if (path == rootCanonical || path.startsWith(rootCanonical + File.separator)) return storedPath
+    }
     return resolveModelPath(storedPath, modelsDir)
   }
 
@@ -188,10 +226,38 @@ class LocalStorage(private val context: Context) : JobStore {
     pruneEmptyModelParents(file.parentFile)
   }
 
-  private fun putModelDescriptor(json: JSONObject, modelRef: Model?, modelName: String, filename: String, mmprojPath: String?) {
-    // Older manifests need to recover their declared coordinate from the repo slug and filenames.
-    val declaredModel = modelRef ?: SubmissionRef.typedModelOrNull(modelName, filename, mmprojPath?.let { File(it).name })
-    declaredModel?.let { json.put("model_descriptor", SubmissionRef.model(it)) }
+  /**
+   * `model_descriptor`: the lossless coordinate the server stores opaquely. Elided rather than emitted as a placeholder for a source-less cell (an
+   * imported file with no HF slug, or a filename that is not a valid `*.gguf`), which the server would reject as an invalid descriptor. Android does
+   * not apply `model_flags` during execution, so the payload carries only `model_descriptor`.
+   */
+  private fun putModelDescriptor(json: JSONObject, model: Model?) {
+    if (model == null) return
+    json.put("model_descriptor", SubmissionRef.model(model))
+  }
+
+  /**
+   * `benchmark_type` + `benchmark_params`: what the client ran, which the server checks against its catalog. The crate's declared `benchmark_params`,
+   * untagged, with its tag lifted into the body's own `benchmark_type`. Both or neither, as the crate's `declared_benchmark_params` writes them; a
+   * pair that disagrees with mgmt's catalog is refused, so a stale cached definition is no longer filed under its id.
+   */
+  private fun putDeclaredBenchmark(json: JSONObject, benchmark: BenchmarkDefinition?) {
+    val params = benchmark?.let(BenchmarkParams::from) ?: return
+    json.put("benchmark_type", params.benchmarkType.wire)
+    json.put("benchmark_params", PlanJson.encodeToJsonElement(BenchmarkParams.Serializer, params).toOrgJson())
+  }
+
+  /**
+   * The crate's flattened `DeviceInfo`, from the mirror's, in its field order: name, form factor, OS name / version / build / security patch (the
+   * last two omitted, not null, when the platform reports nothing), chip, RAM. The GPU/NPU fields are omitted (not null) when absent, which on
+   * Android is always.
+   */
+  private fun putDeviceIdentity(json: JSONObject) {
+    // Labels are auxiliary here: an unreadable label file must not destroy a completed measurement, so the payload is written without them.
+    val labels = runCatchingNonError { loadDeviceLabels() }.getOrDefault(DeviceLabels())
+    PlanJson.encodeToJsonElement(PlanDeviceInfo.serializer(), deviceIdentity(context, labels)).jsonObject.forEach { (key, value) ->
+      json.put(key, value.toOrgJson())
+    }
   }
 
   override fun writePayload(
@@ -208,13 +274,20 @@ class LocalStorage(private val context: Context) : JobStore {
     benchmarkType: BenchmarkType,
     readinessPolicy: ReadinessPolicy,
     benchmarkCpuAffinity: CpuAffinitySnapshot?,
+    benchmark: BenchmarkDefinition?,
   ) {
     val json = JSONObject(resultJson)
     val modelFile = File(modelPath)
+    val mmprojFilename = mmprojPath?.let { File(it).name }
+    // Older manifests need to recover their declared coordinate from the repo slug and filenames; newer ones carry [modelRef] with any revision pin.
+    val model = modelRef ?: SubmissionRef.typedModelOrNull(modelName, modelFile.name, mmprojFilename)
+    putDeclaredBenchmark(json, benchmark)
     json.put("model_name", modelName)
     json.put("model_quant", parseQuant(modelFile.name) ?: "unknown")
-    // Android does not apply model flags during execution, so the payload carries only the model descriptor.
-    putModelDescriptor(json, modelRef, modelName, modelFile.name, mmprojPath)
+    // model_descriptor / runtime_descriptor: the lossless typed descriptors the server stores opaquely (mmproj_quant was retired server-side).
+    // model_descriptor is elided for a source-less cell (imported file with no HF slug); Android does not apply model flags during execution, so the
+    // payload carries only model_descriptor.
+    putModelDescriptor(json, model)
     json.put("submitted_at", DateFormats.isoNow())
     // This app build: the harness, not the engine it drove (runtime_version).
     // The server stores it opaquely as a grouping key, so a shift in the numbers
@@ -239,18 +312,7 @@ class LocalStorage(private val context: Context) : JobStore {
     // ggml feature descriptor, e.g. "dotprod,fp16_va,neon"); omitted when
     // not yet known. Lets result analysis detect a backend change.
     runtimeCpuBackend?.let { json.put("runtime_cpu_variant", it) }
-    json.put("device_name", DeviceInfo.modelName())
-    json.put("device_form_factor", DeviceInfo.formFactor(context))
-    json.put("device_os_name", DeviceInfo.OS_NAME)
-    json.put("device_os_version", DeviceInfo.osVersion())
-    // Finer-grained OS identity; omitted (not null) when the platform reports
-    // nothing, matching the optional device fields below.
-    DeviceInfo.osBuild()?.let { json.put("device_os_build", it) }
-    DeviceInfo.osSecurityPatch()?.let { json.put("device_os_security_patch", it) }
-    DeviceInfo.cpuArch?.let { json.put("device_cpu_arch", it) }
-    json.put("device_os_family", DeviceInfo.OS_FAMILY)
-    json.put("device_chip_model", DeviceInfo.chipModel())
-    json.put("device_ram_bytes", DeviceInfo.ramBytes(context))
+    putDeviceIdentity(json)
     // Run-environment power state (captured at completion ≈ during the run),
     // recorded locally (CSV export) and on the submission. Optional fields
     // are omitted (not null) when the platform won't report them.
@@ -311,7 +373,7 @@ class LocalStorage(private val context: Context) : JobStore {
 
   private fun writeJson(file: File, json: JSONObject) {
     file.parentFile?.mkdirs()
-    file.writeText(json.toString(2))
+    writeTextAtomically(file, json.toString(2))
   }
 
   companion object {
@@ -358,20 +420,35 @@ class LocalStorage(private val context: Context) : JobStore {
       }
     }
 
-    internal fun resolveModelFile(storageKey: String, modelsRoot: File): String? = File(modelsRoot, storageKey).takeIf { it.isFile }?.absolutePath
+    private fun containedModelFile(candidate: File, rootCanonical: String): String? {
+      val path = candidate.canonicalPath
+      val inside = path == rootCanonical || path.startsWith(rootCanonical + File.separator)
+      return if (candidate.isFile && candidate.length() > 0L && inside) candidate.absolutePath else null
+    }
+
+    internal fun resolveModelFile(storageKey: String, modelsRoot: File): String? =
+      containedModelFile(File(modelsRoot, storageKey), modelsRoot.canonicalPath)
 
     fun resolveModelPath(storedPath: String, modelsRoot: File): String? {
+      // A relative key with a repo path asserts that repo: resolve it there only, never by a filename walk that cannot tell one repo copy from
+      // another. A bare filename asserts no repo, so it keeps the legacy walk below.
+      val rootCanonical = modelsRoot.canonicalPath
+      if (!storedPath.startsWith("/") && storedPath.contains('/')) {
+        // Contained, not just named: dot segments in a stored key must not walk out of the repo or the models root it asserts.
+        if (storedPath.split('/').any { it == "." || it == ".." }) return null
+        return containedModelFile(File(modelsRoot, storedPath), rootCanonical)
+      }
       val components = storedPath.split(File.separatorChar, '/').filter { it.isNotBlank() }
       val filename = components.lastOrNull()?.takeIf { it.isNotBlank() } ?: return null
       val modelsIndex = components.indexOfLast { it == "models" }
       if (modelsIndex >= 0 && modelsIndex + 1 < components.size) {
+        // The tail names its own repo path under the current root: resolve it there only, never by a filename walk to another repo copy.
         val tail = components.drop(modelsIndex + 1).joinToString(File.separator)
-        val candidate = File(modelsRoot, tail)
-        if (candidate.exists()) return candidate.absolutePath
+        return containedModelFile(File(modelsRoot, tail), rootCanonical)
       }
 
-      val matches = modelsNamed(filename, modelsRoot)
-      return if (matches.size == 1) matches.single().absolutePath else null
+      val matches = modelsNamed(filename, modelsRoot).filter { it.length() > 0L }
+      return if (matches.size == 1) containedModelFile(matches.single(), rootCanonical) else null
     }
 
     private fun modelsNamed(filename: String, root: File): List<File> {

@@ -1,11 +1,19 @@
 package ai.liquid.pipette.headless
 
+import ai.liquid.pipette.AppSettingsStore
+import ai.liquid.pipette.CellRunStatus
 import ai.liquid.pipette.IdentityBundle
 import ai.liquid.pipette.JobManifest
 import ai.liquid.pipette.JobRunner
+import ai.liquid.pipette.Model
 import ai.liquid.pipette.ModelCatalog
 import ai.liquid.pipette.ModelFile
+import ai.liquid.pipette.PreauthKey
 import ai.liquid.pipette.PrivateKeyHex
+import ai.liquid.pipette.RegistrationData
+import ai.liquid.pipette.plantypes.DeviceFormFactor
+import ai.liquid.pipette.plantypes.NonEmptyTrimmedString
+import ai.liquid.pipette.plantypes.escapedQuoted
 
 /**
  * What a mutating verb targets, decided against [HeadlessInspect.Facts] and nothing else.
@@ -18,6 +26,7 @@ import ai.liquid.pipette.PrivateKeyHex
  * A refusal names what was looked for whenever the caller supplied a selector, so a script batching several invocations can tell which one was turned
  * away. It always names *why*: "no such job" and "a job is running" want different responses, and only one of them is worth waiting out.
  */
+@Suppress("TooManyFunctions") // one resolver per mutating verb; job-run and models-pull pushed it one over
 object HeadlessMutate {
 
   /** The resolved target of a mutating verb, or the reason there is not one. */
@@ -65,8 +74,84 @@ object HeadlessMutate {
         get() = observedKey != null && !observedKey.value.equals(bundle.privateKeyHex.value, ignoreCase = true)
     }
 
+    /**
+     * Re-run [jobId]'s cells in [scope], which is [cellIds].
+     *
+     * The ids are carried even though `JobController.resume` and `retryFailed` each re-derive them, because resolving them here is what lets the
+     * refusal be specific ("no failed cells in job x") and what lets the report say how many cells a caller just started.
+     */
+    data class RerunJob(val jobId: String, val scope: RunScope, val cellIds: Set<String>) : Outcome
+
+    /**
+     * Fetch the weights [ref] names. [spelling] is the coordinate as the caller wrote it, for the report.
+     *
+     * Only for a coordinate the device is missing. The already-here case is [ModelPresent], a separate outcome rather than a flag, because the two
+     * are answered on different threads and at different times: one is a synchronous report of what a walk already found, the other hands work to a
+     * background thread and reports minutes later.
+     */
+    data class PullModel(val ref: Model, val spelling: String) : Outcome
+
+    /** Every file the coordinate names is already on disk, so there is nothing to fetch and the answer is a listing of what is there. */
+    data class ModelPresent(val files: List<ModelFile>, val spelling: String) : Outcome
+
+    /** Register a fresh Ed25519 identity with the management server (`POST /clients/register`). */
+    data class RegisterIdentity(
+      val serverUrl: String,
+      val organization: String,
+      val contactEmail: String,
+      val clientDetails: String,
+      val preauthKey: PreauthKey?,
+      val deviceName: String? = null,
+      val deviceFormFactor: DeviceFormFactor? = null,
+    ) : Outcome
+
+    /** Delete the stored signing key, registration, device labels, and remote benchmark catalog. */
+    data class ResetIdentity(val clientId: String?, val serverUrl: String?, val remoteBenchmarks: Int, val unsubmitted: Int) : Outcome
+
+    /** Update local device identity overrides (`device_name`, `device_form_factor`) and/or server-side `client_details`. */
+    data class SetDevice(
+      val deviceName: String?,
+      val deviceFormFactor: DeviceFormFactor?,
+      val clientDetails: String?,
+      val registration: RegistrationData?,
+      /** `device_name=` blank: clear the stored name instead of leaving it. */
+      val unsetDeviceName: Boolean = false,
+      /** Set when labels landed but the client_details leg refused: the act persists the labels, then reports this refusal. */
+      val clientDetailsRefusal: String? = null,
+    ) : Outcome
+
+    /** Submit completed unsubmitted cells for [manifest] under [registration]. */
+    data class SubmitJob(val manifest: JobManifest, val registration: RegistrationData) : Outcome
+
+    /** Pull the remote benchmark catalog from [serverUrl] and, when [registration] is present, submit [manifests]. */
+    data class Sync(
+      val serverUrl: String,
+      val manifests: List<JobManifest>,
+      val registration: RegistrationData?,
+      /** Catalog pull only: submissions are skipped even when [registration] names the device (keyless sync). */
+      val catalogOnly: Boolean = false,
+    ) : Outcome
+
+    /** Seed the built-in local ladder and smoke benchmarks into `BenchmarkStore`. */
+    data object InitLocalBenchmarks : Outcome
+
     /** Nothing was done, and [reason] says why. */
     data class Refused(val reason: String) : Outcome
+  }
+
+  /**
+   * Which terminal cells `job-run` puts back to pending, mapped onto the two operations the app already has.
+   *
+   * Both existed before this verb: [JobController.resume] flips CANCELLED cells and [JobController.retryFailed] flips FAILED ones. The parity doc
+   * claimed `cancelled` had no Android spelling and that `job-run` needed new vocabulary; reading the runner shows it needs none.
+   *
+   * The two are not symmetric, and the difference is worth knowing before running one. Resuming only rewrites the status. Retrying goes through
+   * `rerunCells`, which additionally calls `clearCellArtifacts` on each cell it resets, so a failed cell's stored payload and submission record are
+   * destroyed. Little is lost, since the cell failed, but it is a delete either way.
+   */
+  enum class RunScope(val spelling: String, val resets: CellRunStatus) {
+    CANCELLED("cancelled", CellRunStatus.CANCELLED),
+    FAILED("failed", CellRunStatus.FAILED),
   }
 
   /**
@@ -77,6 +162,7 @@ object HeadlessMutate {
    * arm does cost is compile-time exhaustiveness: a MUTATE verb added to [HeadlessVerb] and forgotten here would build and then refuse at runtime.
    * `mutatingVerbsAllResolve` in the tests closes that gap by walking `HeadlessVerb.entries` and failing on any MUTATE verb that lands here.
    */
+  @Suppress("CyclomaticComplexMethod")
   fun resolve(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome =
     when (query.verb) {
       // Not wrapped in [guardRunning]: it makes the same refusal itself, and can name the job it declined to delete.
@@ -86,6 +172,19 @@ object HeadlessMutate {
       HeadlessVerb.MODELS_DELETE -> guardRunning(facts) { deleteByCoordinate(query, facts) }
       HeadlessVerb.MODELS_RM -> guardRunning(facts) { deleteByName(query, facts) }
       HeadlessVerb.AUTH_IMPORT -> guardRunning(facts) { importIdentity(query, facts) }
+      HeadlessVerb.JOB_RUN -> rerunJob(query, facts)
+      // Outside [guardRunning] on purpose: a pull adds bytes rather than removing any, so none of the three ways a delete corrupts a run applies. The
+      // runner fetches through this same provisioner while it works, so a concurrent pull is a case the download layer already handles.
+      HeadlessVerb.MODELS_PULL -> pullModel(query, facts)
+      HeadlessVerb.AUTH_REGISTER -> guardRunning(facts) { registerIdentity(query, facts) }
+      HeadlessVerb.AUTH_RESET -> guardRunning(facts) { resetIdentity(query, facts) }
+      // Guarded like the identity writes above: payload writes re-read the labels per cell, so changing them mid-run splits one job across two
+      // device identities, and submitting mid-run races the runner's own per-cell submission.
+      HeadlessVerb.AUTH_SET_DEVICE -> guardRunning(facts) { setDevice(query, facts) }
+      HeadlessVerb.JOB_SUBMIT -> guardRunning(facts) { submitJob(query, facts) }
+      HeadlessVerb.SYNC -> guardRunning(facts) { sync(query, facts) }
+      // Guarded like the submissions it feeds: seeding mid-run redefines which cells of the running job count as local.
+      HeadlessVerb.BENCHMARKS_INIT_LOCAL -> guardRunning(facts) { Outcome.InitLocalBenchmarks }
       else -> Outcome.Refused("${query.verb.spelling} is not a mutating verb")
     }
 
@@ -188,7 +287,12 @@ object HeadlessMutate {
       facts.models.filter { model -> (query.name == null || model.name == query.name) && (query.repo == null || model.hfRepo == query.repo) }
     return when {
       query.name == null && query.repo == null -> Outcome.Refused("no selector was supplied; models-rm will not delete every model")
-      matched.isEmpty() -> Outcome.Refused("no model on device matches ${describeSelector(query)}")
+      // Inlined rather than given a helper of its own: one call site, and the object is at detekt's function ceiling. The selector is quoted as the
+      // caller wrote it, so a refusal names what was looked for rather than a rephrasing of it.
+      matched.isEmpty() ->
+        Outcome.Refused(
+          "no model on device matches " + listOfNotNull(query.name?.let { "name='$it'" }, query.repo?.let { "repo='$it'" }).joinToString(" ")
+        )
       else -> Outcome.DeleteModels(matched)
     }
   }
@@ -219,7 +323,7 @@ object HeadlessMutate {
     // Defensive rather than reachable, as on [deleteByCoordinate]: `HeadlessCommand` requires `bundle=` for this verb.
     val token = query.bundle ?: return Outcome.Refused("no bundle was supplied")
     val bundle =
-      when (val decoded = IdentityBundle.validated(token)) {
+      when (val decoded = IdentityBundle.validated(token.value)) {
         is IdentityBundle.Result.Error -> return Outcome.Refused(decoded.failure.reason)
         is IdentityBundle.Result.Ok -> decoded.bundle
       }
@@ -229,8 +333,8 @@ object HeadlessMutate {
     // the one somebody offered takes a key of its own. The device's id is dropped when there is no registration, on the same grounds as `model`'s
     // absent `repo`: an empty `client_id=` sends a reader looking for a value that was never there.
     val identities = buildString {
-      facts.registration?.clientId?.let { append(" client_id=$it") }
-      append(" bundle_client_id=${bundle.registration.clientId}")
+      facts.registration?.clientId?.let { append(" client_id=${escapedQuoted(it)}") }
+      append(" bundle_client_id=${escapedQuoted(bundle.registration.clientId)}")
     }
     if (facts.privateKeyUnreadable) {
       return Outcome.Refused(
@@ -271,7 +375,206 @@ object HeadlessMutate {
   private fun stillPairedWithAnother(projector: ModelFile, deleting: ModelFile?, models: List<ModelFile>): Boolean =
     models.any { it.onDisk && !it.isMmproj && it.path != deleting?.path && JobRunner.isVlCompatible(it, listOf(projector)) }
 
-  /** The selector as the caller wrote it, so a refusal quotes back what was looked for rather than a rephrasing of it. */
-  private fun describeSelector(query: HeadlessCommand.Query): String =
-    listOfNotNull(query.name?.let { "name='$it'" }, query.repo?.let { "repo='$it'" }).joinToString(" ")
+  /**
+   * Re-running needs a job that is here, a device that is idle, and at least one cell in the scope's state.
+   *
+   * The last check is the reason this resolves the ids rather than handing the job id straight to the controller: `retryFailed` and `rerunCells`
+   * answer an empty selection by throwing `IllegalArgumentException`, which would reach the caller as `FAILED job-run: No failed cells to retry`. A
+   * job with nothing to retry is a refusal, not a failure, and the two carry different exit codes for a script to branch on.
+   */
+  private fun rerunJob(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    // A lookup, not a throw: resolve returns refusals, and a direct Query construction bypasses the parser check that makes this unreachable from
+    // the command line today.
+    val scope =
+      if (query.scope == null) RunScope.CANCELLED
+      else
+        RunScope.entries.firstOrNull { it.spelling == query.scope }
+          ?: return Outcome.Refused("unknown scope '${query.scope}'; job-run takes cancelled or failed")
+    val manifest = facts.manifests.firstOrNull { it.jobId == query.jobId }
+    val cells = manifest?.cells.orEmpty().filter { it.runStatus == scope.resets }.map { it.cellId }.toSet()
+    // Ordered as [deleteJob] orders its own: absent beats busy, because "no such job" is actionable where "a job is running" sends the caller to wait
+    // for something that was never going to help.
+    return when {
+      manifest == null -> Outcome.Refused("no job with id '${query.jobId}'")
+      facts.jobRunning -> Outcome.Refused("a job is running; stop it before starting job ${manifest.jobId}")
+      cells.isEmpty() -> Outcome.Refused("job ${manifest.jobId} has no ${scope.spelling} cells to re-run")
+      else -> Outcome.RerunJob(manifest.jobId, scope, cells)
+    }
+  }
+
+  /**
+   * Resolve a pull request against on-disk model files: when every required file (weights, plus projector for vision models) is already on disk and
+   * non-empty, return [Outcome.ModelPresent] synchronously so a fleet script can run a list of coordinates idempotently; otherwise return
+   * [Outcome.PullModel] to start a background fetch.
+   */
+  private fun pullModel(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    val uri = query.modelUri ?: return Outcome.Refused("no coordinate was supplied")
+    val resolved = ModelCatalog.resolveCoordinate(uri, facts.models)
+    val files = listOfNotNull(resolved.weights, resolved.projector)
+    // Both halves must be present and non-empty: a vision pair missing its projector still needs a fetch, and reporting weights alone would
+    // tell a provisioning script the device was ready when the model cannot load. Truncated or 0-byte files similarly trigger a fetch.
+    return if (files.all { it.onDisk && it.sizeBytes > 0L }) Outcome.ModelPresent(files, query.modelSpelling.orEmpty())
+    else Outcome.PullModel(uri, query.modelSpelling.orEmpty())
+  }
+
+  @Suppress("ReturnCount")
+  private fun registerIdentity(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    val organization = query.organization ?: return Outcome.Refused("no organization was supplied")
+    val contactEmail = query.contactEmail ?: return Outcome.Refused("no contact_email was supplied")
+    val clientDetails = query.clientDetails ?: return Outcome.Refused("no client_details was supplied")
+    val formFactor = query.deviceFormFactor?.let { wire -> parseFormFactor(wire) ?: return Outcome.Refused("unknown device_form_factor '$wire'") }
+    if (facts.privateKeyUnreadable) {
+      return Outcome.Refused(
+        "this device holds a signing key the Android Keystore cannot open, so registration cannot tell whether it would replace an existing identity"
+      )
+    }
+    if (facts.registration != null || facts.privateKeyHex != null) {
+      val suffix = facts.registration?.clientId?.let { " client_id=${escapedQuoted(it)}" }.orEmpty()
+      return Outcome.Refused(
+        "this device already holds an identity, and registering again would orphan its results; run verb=auth-reset first$suffix"
+      )
+    }
+    if (query.deviceName != null && deviceNameRefusal(query.deviceName) != null) {
+      return Outcome.Refused("device_name must be non-empty text without control characters")
+    }
+    val serverUrl = (query.serverUrl ?: AppSettingsStore.DEFAULT_SERVER_URL).trim().trimEnd('/')
+    return Outcome.RegisterIdentity(
+      serverUrl = serverUrl,
+      organization = organization,
+      contactEmail = contactEmail,
+      clientDetails = clientDetails,
+      preauthKey = query.preauthKey,
+      deviceName = query.deviceName?.let { NonEmptyTrimmedString.of(it).value },
+      deviceFormFactor = formFactor,
+    )
+  }
+
+  private fun resetIdentity(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    if (facts.privateKeyUnreadable) {
+      return Outcome.Refused(
+        "this device holds a signing key the Android Keystore cannot open; try again or clear the identity from Settings if the key is gone for good"
+      )
+    }
+    val unsubmitted = facts.unsubmittedResults
+    return if (unsubmitted > 0 && !query.force) {
+      Outcome.Refused("$unsubmitted unsubmitted result(s) would be orphaned; submit them first with verb=sync or pass force=1")
+    } else {
+      Outcome.ResetIdentity(
+        clientId = facts.registration?.clientId,
+        serverUrl = facts.registration?.serverUrl,
+        remoteBenchmarks = facts.remoteBenchmarkCount,
+        unsubmitted = unsubmitted,
+      )
+    }
+  }
+
+  private fun parseFormFactor(wire: String): DeviceFormFactor? = DeviceFormFactor.entries.firstOrNull { it.name.equals(wire, ignoreCase = true) }
+
+  /** Why [name] cannot be a device label under the consumer rule, or null when it can. Shared by set-device and register. */
+  private fun deviceNameRefusal(name: String): String? =
+    if (name.any { it.isISOControl() } || runCatching { NonEmptyTrimmedString.of(name) }.isFailure) {
+      "device_name must be non-empty text without control characters"
+    } else {
+      null
+    }
+
+  private fun nothingSupplied(query: HeadlessCommand.Query): Boolean =
+    query.deviceName == null && query.deviceFormFactor == null && query.clientDetails == null && !query.unsetDeviceName
+
+  @Suppress("ReturnCount", "CyclomaticComplexMethod") // one refusal per gate the verb checks, in resolve order
+  private fun setDevice(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    if (nothingSupplied(query)) {
+      return Outcome.Refused("no device label or client_details was supplied")
+    }
+    // Validated with the consumer rule before anything persists: `deviceIdentity` requires a non-empty rust-trimmed name, so a label that rule
+    // empties refuses here instead of throwing at the next payload write.
+    val normalizedDeviceName =
+      query.deviceName?.let { name ->
+        deviceNameRefusal(name)?.let {
+          return Outcome.Refused(it)
+        }
+        NonEmptyTrimmedString.of(name).value
+      }
+    val formFactor = query.deviceFormFactor?.let { wire -> parseFormFactor(wire) ?: return Outcome.Refused("unknown device_form_factor '$wire'") }
+    if (query.clientDetails != null && (facts.registration == null || facts.privateKeyHex == null)) {
+      // Only the client_details leg refuses, as on the CLI and iOS: labels named in the same invocation still land, and the refusal is
+      // reported after they persist.
+      if (query.deviceName == null && query.deviceFormFactor == null && !query.unsetDeviceName) {
+        return Outcome.Refused("this device holds no usable identity to update client_details; register it first")
+      }
+      return Outcome.SetDevice(
+        deviceName = normalizedDeviceName,
+        deviceFormFactor = formFactor,
+        clientDetails = null,
+        registration = facts.registration,
+        unsetDeviceName = query.unsetDeviceName,
+        clientDetailsRefusal = "this device holds no usable identity to update client_details; register it first",
+      )
+    }
+    return Outcome.SetDevice(
+      deviceName = normalizedDeviceName,
+      deviceFormFactor = formFactor,
+      clientDetails = query.clientDetails,
+      registration = facts.registration,
+      unsetDeviceName = query.unsetDeviceName,
+    )
+  }
+
+  @Suppress("ReturnCount")
+  private fun submitJob(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    val manifest = facts.manifests.firstOrNull { it.jobId == query.jobId } ?: return Outcome.Refused("no job with id '${query.jobId}'")
+    if (facts.privateKeyUnreadable) {
+      return Outcome.Refused("this device holds a signing key the Android Keystore cannot open, so job-submit cannot sign results. Try again")
+    }
+    val registration =
+      facts.registration?.takeIf { facts.privateKeyHex != null }
+        ?: return Outcome.Refused(HeadlessInspect.notFoundReason(query.copy(verb = HeadlessVerb.AUTH_WHOAMI), facts))
+    return Outcome.SubmitJob(manifest = manifest, registration = registration)
+  }
+
+  @Suppress("ReturnCount")
+  private fun sync(query: HeadlessCommand.Query, facts: HeadlessInspect.Facts): Outcome {
+    // Registered sync pulls and submits only on the registered server, as the CLI and iOS refuse a disagreeing override: the signing key signs
+    // for that host. An unregistered sync naming a server pulls the public catalog there and skips the authenticated phases, which is how a
+    // fresh device provisions its catalog before it has an identity.
+    val registration = facts.registration
+    if (registration == null) {
+      val requested = query.serverUrl ?: return Outcome.Refused(HeadlessInspect.notFoundReason(query.copy(verb = HeadlessVerb.AUTH_WHOAMI), facts))
+      if (query.jobId != null) return Outcome.Refused("sync with id= needs a registration; there is no client_id to submit under")
+      return Outcome.Sync(serverUrl = requested.trim().trimEnd('/'), manifests = emptyList(), registration = null, catalogOnly = true)
+    }
+    if (query.serverUrl != null && !sameServer(query.serverUrl, registration.serverUrl)) {
+      return Outcome.Refused("server_url disagrees with the registered server; sync pulls and submits only there")
+    }
+    if (facts.privateKeyUnreadable) {
+      // A key that exists but cannot be read is not a keyless device: downgrading to a catalog pull would report a clean SYNCED for a sync
+      // that never attempted its submissions, so it refuses like register and reset do.
+      return Outcome.Refused(
+        "this device holds a signing key the Android Keystore cannot open, so sync cannot tell which identity it would submit under. Try again"
+      )
+    }
+    if (facts.privateKeyHex == null) {
+      // Registered but keyless: the catalog is public, the submissions are not, so pull and skip the authenticated phases.
+      if (query.jobId != null) return Outcome.Refused("sync with id= needs a signing key; this device holds a registration but no key it can open")
+      return Outcome.Sync(serverUrl = registration.serverUrl, manifests = emptyList(), registration = registration, catalogOnly = true)
+    }
+    if (query.jobId != null) {
+      val manifest = facts.manifests.firstOrNull { it.jobId == query.jobId } ?: return Outcome.Refused("no job with id '${query.jobId}'")
+      return Outcome.Sync(serverUrl = registration.serverUrl, manifests = listOf(manifest), registration = registration)
+    }
+    return Outcome.Sync(serverUrl = registration.serverUrl, manifests = facts.manifests, registration = registration)
+  }
+
+  /** Scheme and host case fold, path case does not: the same respelling rules the iOS ServerUrl equality pins. The port stays significant. */
+  private fun sameServer(a: String, b: String): Boolean {
+    fun parts(raw: String): List<Any>? =
+      runCatching {
+          val uri = java.net.URI(raw.trim().trimEnd('/'))
+          listOf(uri.scheme?.lowercase().orEmpty(), uri.host?.lowercase().orEmpty(), uri.port, uri.path.orEmpty())
+        }
+        .getOrNull()
+    val pa = parts(a)
+    val pb = parts(b)
+    return if (pa == null || pb == null) a.trim().trimEnd('/') == b.trim().trimEnd('/') else pa == pb
+  }
 }
