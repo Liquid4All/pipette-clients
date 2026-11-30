@@ -430,7 +430,7 @@ dependencies = [
 [[package]]
 name = "pipette-plan-types"
 version = "0.1.0"
-source = "git+https://github.com/Liquid4All/pipette-mgmt.git?rev=a8cff02ce40c4a9edb9eb64f556d28711a7af1f8#a8cff02ce40c4a9edb9eb64f556d28711a7af1f8"
+source = "git+https://github.com/Liquid4All/pipette-mgmt.git?rev=263e96d6b1ae6f7d0ccdf1743b08821b08bc8622#263e96d6b1ae6f7d0ccdf1743b08821b08bc8622"
 dependencies = [
  "base64",
  "email_address",
