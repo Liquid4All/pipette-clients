@@ -1237,7 +1237,9 @@ fn run_summary_lines(
                 lines.push(format!("batch_ms_stddev: {stddev:.3}"));
             }
         }
-        BenchmarkResultData::Session { session_duration } => {
+        BenchmarkResultData::Session {
+            session_duration, ..
+        } => {
             lines.push(format!("session_duration: {session_duration}"));
         }
         // Derived for the terminal only; the server derives the row's metrics
